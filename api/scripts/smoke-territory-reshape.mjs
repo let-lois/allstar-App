@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const api = resolve(here, '..')
-const PORT = Number(process.env.PORT || 8857)
+// 8862: its own port, not shared with any other Worker test (verify:phase1-e2e has 8857).
+const PORT = Number(process.env.PORT || 8862)
 const BASE = `http://127.0.0.1:${PORT}`
 const SETUP_TOKEN = 'local-setup-token'
 const STATE = resolve(api, '.wrangler/territory-reshape-state')

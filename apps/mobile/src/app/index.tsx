@@ -9,8 +9,8 @@
 import * as Linking from 'expo-linking'
 import * as Updates from 'expo-updates'
 import * as WebBrowser from 'expo-web-browser'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppState, BackHandler, Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -20,6 +20,7 @@ import { contactUrlFor, destinationFor } from '@/lib/handoff'
 import { HAS_NATIVE_DICTATION, dictationStart, dictationStop, forwardDictationEvents } from '@/lib/dictation'
 import { isInspectable } from '@/lib/inspectable'
 import { shouldApply, shouldCheck, type OtaMoment } from '@/lib/ota'
+import { onRendererDeath } from '@/lib/renderer-recovery'
 
 /** Content types whose bytes will not survive being read as text. */
 const BINARY = /^(image|video|audio|application\/(octet-stream|pdf|zip))/i
@@ -255,6 +256,29 @@ export default function Index() {
   const canGoBack = useRef(false)
 
   /*
+    The webview's page process died — killed by the OS for memory, or crashed.
+    A new webview replaces it (a new `key`), because on Android the old one can
+    never draw again; see `lib/renderer-recovery.ts`. After repeated deaths in a
+    minute the shell stops and shows `RecoveryScreen` instead of looping.
+  */
+  const [generation, setGeneration] = useState(0)
+  const [halted, setHalted] = useState(false)
+  const deaths = useRef<number[]>([])
+  const onPageGone = useCallback(() => {
+    const { action, history } = onRendererDeath(deaths.current, Date.now())
+    deaths.current = history
+    canGoBack.current = false
+    if (action === 'ask') setHalted(true)
+    else setGeneration((g) => g + 1)
+  }, [])
+  const restart = useCallback(() => {
+    deaths.current = []
+    canGoBack.current = false
+    setHalted(false)
+    setGeneration((g) => g + 1)
+  }, [])
+
+  /*
     Stable, because it is a native action: the wrapper marshals function props
     by identity and emits a `$$props` message whenever they change, which
     re-renders the DOM root. A fresh closure each render would do that on every
@@ -302,9 +326,12 @@ export default function Index() {
     return () => sub.remove()
   }, [])
 
+  if (halted) return <RecoveryScreen onRetry={restart} />
+
   return (
     <View style={styles.fill}>
       <AllStarWeb
+        key={`shell-${generation}`}
         ref={shell}
         apiFetch={apiFetch}
         openExternal={openExternal}
@@ -452,6 +479,15 @@ export default function Index() {
             "Microphone access is blocked" with nothing anybody could allow.
           */
           mediaCapturePermissionGrantType: 'grant',
+
+          /*
+            The page process died. Both replace Expo's own handlers, which reload
+            the same webview — fine on iOS, a permanent blank screen on Android,
+            where a webview whose renderer has gone cannot draw again. See
+            `lib/renderer-recovery.ts`.
+          */
+          onRenderProcessGone: onPageGone,
+          onContentProcessDidTerminate: onPageGone,
           style: styles.fill,
         }}
       />
@@ -459,6 +495,30 @@ export default function Index() {
   )
 }
 
+/**
+ * Shown only when the page has died several times in a minute, so the person has
+ * a button rather than a blank screen. Native on purpose: the webview is what
+ * failed, so nothing here may depend on it.
+ */
+function RecoveryScreen({ onRetry }: { onRetry: () => void }) {
+  return (
+    <View style={styles.recovery} testID="shell-recovery">
+      <Text style={styles.recoveryTitle}>The app needs to reload</Text>
+      <Text style={styles.recoveryBody}>
+        Your phone closed part of the app to free up memory. Your work is saved on this device.
+      </Text>
+      <Pressable accessibilityRole="button" onPress={onRetry} style={styles.recoveryButton}>
+        <Text style={styles.recoveryButtonText}>Reload</Text>
+      </Pressable>
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  recovery: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, backgroundColor: '#0d1320' },
+  recoveryTitle: { color: '#ffffff', fontSize: 20, fontWeight: '700', marginBottom: 8, textAlign: 'center' },
+  recoveryBody: { color: '#c5cbd8', fontSize: 15, lineHeight: 21, textAlign: 'center', marginBottom: 24 },
+  recoveryButton: { backgroundColor: '#07B3CA', borderRadius: 999, paddingHorizontal: 28, paddingVertical: 12 },
+  recoveryButtonText: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
 })

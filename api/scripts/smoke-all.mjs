@@ -125,6 +125,7 @@ const TESTS = [
   { script: 'smoke:lists', kind: 'hosted', port: 8851 },
   { script: 'smoke:territory-reps', kind: 'hosted', port: 8852 },
   { script: 'smoke:territory-leads', kind: 'hosted', port: 8854 },
+  { script: 'smoke:territory-reshape', kind: 'hosted', port: 8862 },
   { script: 'smoke:lead-edit', kind: 'hosted', port: 8855 },
   { script: 'smoke:quote-sent', kind: 'hosted', port: 8856 },
   { script: 'smoke:manual-leads', kind: 'hosted', port: 8860 },
