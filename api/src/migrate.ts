@@ -734,6 +734,29 @@ const MIGRATIONS: Migration[] = [
         WHERE plan_id IS NULL AND EXISTS (SELECT 1 FROM deals d WHERE d.property_id = properties.id AND d.status = 'won' AND d.plan_id IS NOT NULL)`,
     ],
   },
+  /*
+    The outbox's dedupe index, which production never got.
+
+    Production records 006-integrations as applied, and has its tables and the
+    other two indexes, but not this one — most likely it was added to 006 after
+    006 had already run there, so it never ran. `enqueue` writes with
+    `ON CONFLICT (client_id, provider, dedupe_key) WHERE ...`, and SQLite refuses
+    that whole insert when no unique index matches the target. `queueForCrm`
+    swallows the error by design, so every CRM send since the integration
+    shipped failed to queue while the rep saw "Saved and uploaded" and the
+    Integrations screen said "Nothing queued".
+
+    IF NOT EXISTS makes this a no-op on a fresh database, where schema.sql
+    already creates it.
+  */
+  {
+    id: '029-outbox-dedupe-index',
+    statements: [
+      `CREATE UNIQUE INDEX IF NOT EXISTS integration_outbox_dedupe
+         ON integration_outbox(client_id, provider, dedupe_key)
+         WHERE dedupe_key IS NOT NULL AND status = 'pending'`,
+    ],
+  },
 ]
 
 async function hasColumn(
