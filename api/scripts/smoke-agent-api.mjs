@@ -389,6 +389,78 @@ try {
     ok(Number(errs[0]?.n) === 0, 'and no queue write failed along the way', errs[0]?.n)
   }
 
+  /* ===== 5b. links against addresses, the webhook's limits, quieter feeds == */
+  {
+    const addr = (n) => ({ address1: `${n} Maple Ave`, city: 'Round Rock', state: 'TX', zip: '78664' })
+    // One CRM contact (a landlord) who owns two houses, one opportunity each.
+    const a = await agent(key, 'leads/upsert', { ...addr(10), name: 'Lana Lord', phone: '512-555-0404', ghl_contact_id: 'ghl_landlord', ghl_opportunity_id: 'opp_A' })
+    const b = await agent(key, 'leads/upsert', { ...addr(12), ghl_opportunity_id: 'opp_B' })
+    ok(a.json?.result === 'created' && b.json?.result === 'created', 'two houses, one CRM contact', `${a.json?.result}/${b.json?.result}`)
+    const A = a.json?.lead_id
+    const B = b.json?.lead_id
+
+    const wrongHouse = await agent(key, 'leads/upsert', { ...addr(12), ghl_contact_id: 'ghl_landlord', status: 'won' })
+    ok(wrongHouse.json?.result === 'conflict', 'a contact link with the other house\'s address is refused, not merged', wrongHouse.json?.result)
+    const aNow = await agent(key, `leads/${A}`)
+    ok(aNow.json?.lead?.status !== 'won', 'and the first house was not sold by it', aNow.json?.lead?.status)
+    const byOpp = await agent(key, 'leads/upsert', { ...addr(12), ghl_contact_id: 'ghl_landlord', ghl_opportunity_id: 'opp_B', crm_stage: 'Negotiation' })
+    ok(byOpp.json?.result === 'updated' && byOpp.json?.lead_id === B && byOpp.json?.matched_by === 'ghl_opportunity_id', 'the per-house opportunity id finds the right house', `${byOpp.json?.matched_by}`)
+    const third = await agent(key, 'leads/upsert', { ...addr(14), ghl_contact_id: 'ghl_landlord' })
+    ok(third.json?.result === 'ambiguous', 'a third, new house for that contact is a question', third.json?.result)
+    const thirdForced = await agent(key, 'leads/upsert', { ...addr(14), ghl_contact_id: 'ghl_landlord', force_create: true })
+    ok(thirdForced.json?.result === 'created' && thirdForced.json?.lead_id !== A, 'which force_create answers with a new house', thirdForced.json?.result)
+
+    // ZIP on one side, only a city on the other: maybe another town.
+    await query(`INSERT INTO properties (id, client_id, address1, city, lat, lng, status, score, updated_at) VALUES ('p_cityonly_${stamp}','${q(clientId)}','300 Pecan St','Georgetown',30.6,-97.7,'new',50,${stamp})`)
+    const unsure = await agent(key, 'leads/upsert', { address1: '300 Pecan St', zip: '78664', dry_run: true })
+    ok(unsure.json?.result === 'ambiguous', 'a ZIP-only address is not matched to a city-only lead', unsure.json?.result)
+
+    // An open lead on a plan is worth the plan.
+    await agent(key, 'leads/upsert', { lead_id: A, plan: 'gig 1000' })
+    const priced = await agent(key, 'leads/upsert', { lead_id: A, value: 900 })
+    ok(priced.json?.lead?.value === 1200 && priced.json?.warnings?.some((w) => w.startsWith('value_from_plan')), 'an open lead on a plan reads its plan price, and says why', `${priced.json?.lead?.value}`)
+
+    // A rep switched off: their leads come back on the feed, rep.active false.
+    await agent(key, 'leads/upsert', { lead_id: A, rep_email: REP_EMAIL })
+    let at = (await agent(key, 'changes?after=latest')).json?.next_after
+    const off = await call(`/api/users/u_rep_${stamp}/active`, { method: 'POST', body: JSON.stringify({ active: false }) }, session)
+    ok(off.ok, 'the office switches the rep off', off.status)
+    const repFeed = await agent(key, `changes?after=${at}`)
+    const repLead = repFeed.json?.changes?.find((c) => c.lead_id === A)?.lead
+    ok(repLead?.rep?.active === false, 'and their leads come back on the feed with rep.active: false', JSON.stringify(repLead?.rep))
+    const onAgain = await call(`/api/users/u_rep_${stamp}/active`, { method: 'POST', body: JSON.stringify({ active: true }) }, session)
+    ok(onAgain.ok, 'and back on', onAgain.status)
+
+    // A plan renamed: every lead on it is on the feed.
+    at = (await agent(key, 'changes?after=latest')).json?.next_after
+    const renamed = await call(`/api/plans/plan_gig_${stamp}`, { method: 'PATCH', body: JSON.stringify({ name: 'Gig 1000 Plus' }) }, session)
+    if (renamed.ok) {
+      const planFeed = await agent(key, `changes?after=${at}`)
+      ok(planFeed.json?.changes?.find((c) => c.lead_id === A)?.lead?.plan?.name === 'Gig 1000 Plus', 'a renamed plan puts its leads on the feed')
+    } else {
+      ok(false, 'the plan rename route answers', renamed.status)
+    }
+
+    // The webhook fills blanks: it never unassigns or moves a rep …
+    const hookUrl = (await (await call('/api/integrations/ghl/webhook', { method: 'POST', body: '{}' }, session)).json()).url
+    const post = (body) => fetch(hookUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json())
+    await post({ type: 'ContactUpdate', locationId: 'loc_test', id: 'ghl_landlord_2', address1: '10 Maple Ave', city: 'Round Rock', postalCode: '78664', rep_email: 'norep@allstar.example' })
+    const keptRep = await agent(key, `leads/${A}`)
+    ok(keptRep.json?.lead?.rep?.email === REP_EMAIL, 'the webhook\'s "No Rep" does not take a rep off a lead', JSON.stringify(keptRep.json?.lead?.rep))
+    // … and adds a second house for a known phone instead of dropping it.
+    const second = await post({ type: 'ContactCreate', locationId: 'loc_test', id: 'ghl_landlord_3', phone: '512-555-0404', address1: '16 Maple Ave', city: 'Round Rock', postalCode: '78664' })
+    ok(second.status === 'created', 'the webhook adds a new house whose phone is on another lead', JSON.stringify(second))
+
+    // Erasing a second pin at a house does not hide the live lead there.
+    const live = await agent(key, 'leads/upsert', { ...addr(20) })
+    const pin = `p_pin_${stamp}`
+    await sync('property.status', { id: pin, created: true, address1: '20 Maple Ave', city: 'Round Rock', state: 'TX', zip: '78664', lat: 30.5, lng: -97.6 })
+    const erasePin = await call('/api/leads/erase', { method: 'DELETE', body: JSON.stringify({ propertyId: pin, reason: 'Duplicate pin' }) }, session)
+    ok(erasePin.ok, 'the office erases a duplicate pin', erasePin.status)
+    const tomb = await query(`SELECT COUNT(*) AS n FROM deletions WHERE entity_id = '${q(live.json?.lead_id)}'`)
+    ok(Number(tomb[0]?.n) === 0, 'without tombstoning the live lead at the same address', tomb[0]?.n)
+  }
+
   /* ===== 6. another company, and keys that should no longer work ========= */
   {
     const other = `c_other_${stamp}`

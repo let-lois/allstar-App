@@ -272,7 +272,15 @@ async function eraseOne(
       state: property.state ?? undefined,
       zip: property.zip ?? undefined,
     })
-    if (addressId !== propertyId) {
+    // Not when a live lead already holds that id: that is a second pin at the
+    // same house, and a tombstone on it would hide a lead nobody erased from
+    // every phone. A CRM sync then matches that lead, so nothing is re-created.
+    const liveAtAddress =
+      addressId !== propertyId &&
+      (await env.DB.prepare('SELECT 1 AS x FROM properties WHERE id = ?1 AND client_id = ?2')
+        .bind(addressId, actor.clientId)
+        .first())
+    if (addressId !== propertyId && !liveAtAddress) {
       await env.DB.prepare(
         `INSERT OR REPLACE INTO deletions
            (client_id, entity, entity_id, actor_id, actor_name, reason, photos, at)

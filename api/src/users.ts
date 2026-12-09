@@ -1,5 +1,6 @@
 import { PBKDF2_ITERATIONS, hashPassword, randomId, safeEqual } from './auth'
 import { record } from './audit'
+import { recordLeadsWith } from './lead-changes'
 import { canInvite, grantableRoles, revokeLiveInvites } from './invites'
 import { mailConfigured, sendMail } from './mail'
 import { emailChangedEmail, resetEmail } from './mailTemplates'
@@ -490,6 +491,8 @@ export async function setActive(
 
   if (active) {
     await a.env.DB.prepare('UPDATE users SET active = 1 WHERE id = ?1').bind(g.target.id).run()
+    // Their leads read rep.active again: the CRM's assignee follows.
+    await recordLeadsWith(a.env, a.actor.clientId, 'assigned_rep_id', g.target.id)
     await record(a.env, a.actor, {
       action: 'user.reactivated',
       targetType: 'user',
@@ -509,6 +512,8 @@ export async function setActive(
   // already in their inbox dies too: it must not be a way back in.
   await revokeAll(a.env, g.target.id)
   await revokeLiveInvites(a.env, g.target.id, 'reset')
+  // Their leads now read rep.active: false, which the CRM shows as "No Rep".
+  await recordLeadsWith(a.env, a.actor.clientId, 'assigned_rep_id', g.target.id)
 
   await record(a.env, a.actor, {
     action: 'user.deactivated',

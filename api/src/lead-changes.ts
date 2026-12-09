@@ -67,6 +67,31 @@ export async function recordLeadChanges(
   }
 }
 
+/**
+ * Every lead of a company that has this rep, or this plan — for a change made to
+ * the rep or the plan rather than the lead (a rep switched off, a plan renamed,
+ * repriced or deleted), which still changes what each of those leads reads as.
+ * One statement, however many leads. Call it before a change that clears the
+ * column, while the leads still carry it. Never throws, like the above.
+ */
+export async function recordLeadsWith(
+  env: Env,
+  clientId: string,
+  column: 'assigned_rep_id' | 'plan_id',
+  value: string,
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO lead_changes (client_id, property_id, at)
+       SELECT client_id, id, ?3 FROM properties WHERE client_id = ?1 AND ${column} = ?2`,
+    )
+      .bind(clientId, value, Date.now())
+      .run()
+  } catch (err) {
+    console.error('lead changes not recorded', { clientId, column, error: err instanceof Error ? err.message : String(err) })
+  }
+}
+
 export interface ChangeRow {
   seq: number
   propertyId: string

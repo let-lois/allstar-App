@@ -202,7 +202,15 @@ export async function leadSnapshots(
           ? { name: String(p.rep_name), email: String(p.rep_email), active: Number(p.rep_active) === 1 }
           : null,
         plan: p.plan_id ? { id: p.plan_id, name: p.plan_name, value: Number(p.plan_value) } : null,
-        value: saleWon ? Number(p.sale_value) : p.opportunity_value == null ? null : Number(p.opportunity_value),
+        // Won: the sale's value. Open: the plan's price once one is chosen (the
+        // price the sale will take), else the estimate — as deals.ts values it.
+        value: saleWon
+          ? Number(p.sale_value)
+          : p.plan_id && p.plan_value != null
+            ? Number(p.plan_value)
+            : p.opportunity_value == null
+              ? null
+              : Number(p.opportunity_value),
         sale: p.sale_status
           ? {
               status: p.sale_status,

@@ -21,7 +21,9 @@ import type { Env, SessionUser } from './types'
  * ## Matching, in order, and why it refuses to guess
  *
  *   1. `lead_id` — our id, which the agent has from the feed.
- *   2. `ghl_contact_id` — through the link table, once linked.
+ *   2. `ghl_opportunity_id`, then `ghl_contact_id` — through the link table,
+ *      once linked. For the agent, a link whose lead is at a different address
+ *      than the one sent is refused: one contact can own several houses.
  *   3. The address — the door is the thing this app is about, so a contact at a
  *      house we already have is that house, whatever its CRM id.
  *   4. Phone or email — only when no address was sent. A landlord's number on
@@ -38,6 +40,10 @@ import type { Env, SessionUser } from './types'
  *   - Record its own writes on the change feed, or queue them for the built-in
  *     CRM push. Both would send the CRM's own change back to it.
  *   - Re-create an address the company erased.
+ *   - From the webhook: change status, sales, value, plan or notes, or move or
+ *     unassign a rep. It adds leads and fills blanks; a new house whose phone
+ *     or email is on another lead is added with a `same_person` warning, since
+ *     GoHighLevel never retries a webhook that was answered.
  */
 
 export type SyncSource = 'agent' | 'webhook'
@@ -92,7 +98,7 @@ export type UpsertOutcome =
 export interface UpsertResult {
   result: UpsertOutcome
   lead_id: string | null
-  matched_by: 'lead_id' | 'ghl_contact_id' | 'address' | 'phone' | 'email' | null
+  matched_by: 'lead_id' | 'ghl_opportunity_id' | 'ghl_contact_id' | 'address' | 'phone' | 'email' | null
   changed: string[]
   warnings: string[]
   message?: string
@@ -258,14 +264,14 @@ async function leadsAtAddress(
   env: Env,
   clientId: string,
   a: { address1: string; city?: string; zip?: string },
-): Promise<string[]> {
+): Promise<{ same: string[]; unsure: string[] }> {
   const key = streetKey(a.address1)
-  if (!key) return []
+  if (!key) return { same: [], unsure: [] }
   const house = /^\s*(\d+[a-z]?)\b/i.exec(a.address1)?.[1]
   const res = house
     ? await env.DB.prepare(
         `SELECT id, address1, city, zip FROM properties
-          WHERE client_id = ?1 AND (address1 LIKE ?2 OR address1 = ?3) LIMIT 200`,
+          WHERE client_id = ?1 AND (address1 LIKE ?2 OR address1 = ?3) LIMIT 1000`,
       )
         .bind(clientId, `${house} %`, house)
         .all<{ id: string; address1: string; city: string | null; zip: string | null }>()
@@ -277,16 +283,25 @@ async function leadsAtAddress(
 
   const wantZip = zip5(a.zip)
   const wantCity = (a.city ?? '').trim().toLowerCase()
-  return (res.results ?? [])
-    .filter((r) => streetKey(r.address1) === key)
-    .filter((r) => {
-      const z = zip5(r.zip)
-      if (wantZip && z) return wantZip === z
-      const c = (r.city ?? '').trim().toLowerCase()
-      if (wantCity && c) return wantCity === c
-      return true
-    })
-    .map((r) => r.id)
+  const same: string[] = []
+  const unsure: string[] = []
+  for (const r of res.results ?? []) {
+    if (streetKey(r.address1) !== key) continue
+    const z = zip5(r.zip)
+    const c = (r.city ?? '').trim().toLowerCase()
+    if (wantZip && z) {
+      if (wantZip === z) same.push(r.id)
+    } else if (wantCity && c) {
+      if (wantCity === c) same.push(r.id)
+    } else if ((wantZip || wantCity) && (z || c)) {
+      // A ZIP on one side and only a city on the other: same street, maybe
+      // another town. Not a match, and not safely a new house either.
+      unsure.push(r.id)
+    } else {
+      same.push(r.id)
+    }
+  }
+  return { same, unsure }
 }
 
 async function leadsByPhoneOrEmail(
@@ -330,47 +345,108 @@ async function leadsByPhoneOrEmail(
 
 type Match =
   | { kind: 'found'; id: string; by: UpsertResult['matched_by'] }
-  | { kind: 'none' }
+  | { kind: 'none'; warning?: string }
   | { kind: 'refuse'; result: UpsertResult }
 
-async function match(env: Env, clientId: string, input: LeadUpsertInput): Promise<Match> {
+/**
+ * Which lead a CRM record is, in order: our id, their opportunity (one per
+ * house), their contact, the address, then phone or email.
+ *
+ * A link is not trusted over an address that says otherwise. One GoHighLevel
+ * contact can own several houses (a landlord, a family that moved), so a
+ * contact id with a *different* house's address is a question, not a match —
+ * answering it by link would put one house's sale on another.
+ */
+async function match(env: Env, clientId: string, input: LeadUpsertInput, source: SyncSource): Promise<Match> {
   const refuse = (result: UpsertOutcome, message: string, candidates?: string[]): Match => ({
     kind: 'refuse',
     result: { result, lead_id: null, matched_by: null, changed: [], warnings: [], message, candidates },
   })
+  const alive = async (id: string | null) =>
+    id
+      ? !!(await env.DB.prepare('SELECT id FROM properties WHERE id = ?1 AND client_id = ?2').bind(id, clientId).first())
+      : false
 
   let byId: string | null = null
   if (input.lead_id) {
-    const row = await env.DB.prepare('SELECT id FROM properties WHERE id = ?1 AND client_id = ?2')
-      .bind(input.lead_id, clientId)
-      .first<{ id: string }>()
-    if (!row) return refuse('not_found', 'No lead with that lead_id in this company.')
-    byId = row.id
+    if (!(await alive(input.lead_id))) return refuse('not_found', 'No lead with that lead_id in this company.')
+    byId = input.lead_id
   }
 
-  const byLink = input.ghl_contact_id ? await localIdFor(env, clientId, 'contact', input.ghl_contact_id) : null
-  if (byId && byLink && byId !== byLink && !input.relink) {
-    return refuse('conflict', 'That ghl_contact_id is linked to a different lead. Send relink: true to move the link.', [byLink])
+  // A link to a lead that has since been erased is not a match.
+  const oppLink = input.ghl_opportunity_id ? await localIdFor(env, clientId, 'opportunity', input.ghl_opportunity_id) : null
+  const byOpp = (await alive(oppLink)) ? oppLink : null
+  const contactLink = input.ghl_contact_id ? await localIdFor(env, clientId, 'contact', input.ghl_contact_id) : null
+  const byContact = (await alive(contactLink)) ? contactLink : null
+
+  for (const [name, linked] of [
+    ['ghl_opportunity_id', byOpp],
+    ['ghl_contact_id', byContact],
+  ] as const) {
+    if (byId && linked && linked !== byId && !input.relink) {
+      return refuse('conflict', `That ${name} is linked to a different lead. Send relink: true to move the link.`, [linked])
+    }
   }
   if (byId) return { kind: 'found', id: byId, by: 'lead_id' }
-  if (byLink) {
-    // A link to a lead that has since been erased is not a match.
-    const alive = await env.DB.prepare('SELECT id FROM properties WHERE id = ?1 AND client_id = ?2')
-      .bind(byLink, clientId)
-      .first<{ id: string }>()
-    if (alive) return { kind: 'found', id: byLink, by: 'ghl_contact_id' }
+
+  const at = input.address1
+    ? await leadsAtAddress(env, clientId, { address1: input.address1, city: input.city, zip: input.zip })
+    : null
+  const here = at ? at.same : null
+
+  // The opportunity is per house; the contact is per person. The webhook keeps
+  // its old rule (the contact link wins): it can only fill blanks, and a
+  // contact's own address in GoHighLevel is the one it sends.
+  const checkAddress = source === 'agent' && here !== null
+  for (const [by, linked] of [
+    ['ghl_opportunity_id', byOpp],
+    ['ghl_contact_id', byContact],
+  ] as const) {
+    if (!linked) continue
+    if (!checkAddress || here!.includes(linked)) return { kind: 'found', id: linked, by }
+    if (here!.length > 0) {
+      return refuse(
+        'conflict',
+        `That ${by} is linked to a lead at a different address than the one sent. Send lead_id to say which lead, or relink: true with lead_id to move the link.`,
+        [linked, ...here!].slice(0, 10),
+      )
+    }
+    if (by === 'ghl_opportunity_id' || !input.force_create) {
+      return refuse(
+        'ambiguous',
+        `That ${by} is linked to a lead at a different address, and there is no lead at the address sent. ` +
+          (by === 'ghl_opportunity_id'
+            ? 'Send lead_id to update the linked lead.'
+            : 'Send lead_id to update the linked lead, or force_create: true to add a new lead at this address.'),
+        [linked],
+      )
+    }
+    // force_create with a contact that owns another house: a new house it is.
+    break
   }
 
-  if (input.address1) {
-    const here = await leadsAtAddress(env, clientId, { address1: input.address1, city: input.city, zip: input.zip })
+  if (here) {
     if (here.length === 1) return { kind: 'found', id: here[0], by: 'address' }
     if (here.length > 1) {
       return refuse('ambiguous', 'More than one lead is at that address. Send lead_id to say which.', here.slice(0, 10))
+    }
+    if (at!.unsure.length && !input.force_create) {
+      return refuse(
+        'ambiguous',
+        'A lead on the same street line has a city where you sent a ZIP (or the other way round), so it may be another town. ' +
+          'Send lead_id if it is that lead, or the city and ZIP, or force_create: true to add a new lead.',
+        at!.unsure.slice(0, 10),
+      )
     }
     // A new address — unless the person on it is already somebody else's lead.
     if (!input.force_create) {
       const people = await leadsByPhoneOrEmail(env, clientId, input.phone, input.email)
       if (people.ids.length) {
+        // The webhook has nobody to ask and GoHighLevel never retries a 200, so
+        // it adds the house and says so: a second house is the common case.
+        if (source === 'webhook') {
+          return { kind: 'none', warning: `same_person: its ${people.by} is also on lead ${people.ids[0]}` }
+        }
         return refuse(
           'ambiguous',
           `No lead at that address, but its ${people.by} belongs to ${people.ids.length === 1 ? 'another lead' : 'other leads'}. ` +
@@ -481,7 +557,7 @@ export async function upsertLead(
   source: SyncSource,
 ): Promise<UpsertResult> {
   const dry = !!input.dry_run
-  const found = await match(env, clientId, input)
+  const found = await match(env, clientId, input, source)
   if (found.kind === 'refuse') return { ...found.result, dry_run: dry || undefined }
 
   const changed: string[] = []
@@ -490,6 +566,7 @@ export async function upsertLead(
   let created = false
   let placed: boolean | undefined
   let matchedBy: UpsertResult['matched_by'] = found.kind === 'found' ? found.by : null
+  if (found.kind === 'none' && found.warning) warnings.push(found.warning)
 
   if (found.kind === 'none') {
     if (!input.address1) {
@@ -588,7 +665,10 @@ export async function upsertLead(
       if (name || input.phone || input.email) {
         changed.push('contact')
         await write(
-          `INSERT INTO contacts (id, property_id, name, phone, email, is_primary) VALUES (?1,?2,?3,?4,?5,1)`,
+          // Conditional in one statement: two upserts of one new house at once
+          // must not give it two primary contacts.
+          `INSERT INTO contacts (id, property_id, name, phone, email, is_primary)
+           SELECT ?1,?2,?3,?4,?5,1 WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE property_id = ?2 AND is_primary = 1)`,
           newId('c'),
           leadId,
           name || 'Unknown',
@@ -611,7 +691,11 @@ export async function upsertLead(
 
   /* --- the rep, matched by email ------------------------------------------ */
   let repId = lead.assigned_rep_id
-  if (input.rep_email !== undefined) {
+  // The webhook fills blanks and never overwrites: it may give an unassigned
+  // lead its rep, but never move or unassign one (GoHighLevel's "No Rep" user
+  // would otherwise take reps off every house it touched).
+  const repAllowed = source === 'agent' || (!lead.assigned_rep_id && !!input.rep_email)
+  if (input.rep_email !== undefined && repAllowed) {
     let wanted: string | null = null
     let wantedName = 'nobody'
     if (input.rep_email) {
@@ -623,6 +707,8 @@ export async function upsertLead(
       if (rep) {
         wanted = rep.id
         wantedName = rep.name
+      } else if (source === 'webhook') {
+        // Nothing to fill it with; the lead stays as it is.
       } else {
         // Their "No Rep" user, or someone who has left: unassigned here.
         warnings.push(`rep_not_found: no active team member has ${input.rep_email}, so the lead is unassigned`)
@@ -695,9 +781,23 @@ export async function upsertLead(
           if (summary) await activity('deal', summary)
         }
       }
-    } else if ((input.value ?? null) !== (lead.opportunity_value ?? null)) {
-      changed.push('value')
-      await write(`UPDATE properties SET opportunity_value = ?3 WHERE id = ?1 AND client_id = ?2`, leadId, clientId, input.value)
+    } else {
+      if ((input.value ?? null) !== (lead.opportunity_value ?? null)) {
+        changed.push('value')
+        await write(`UPDATE properties SET opportunity_value = ?3 WHERE id = ?1 AND client_id = ?2`, leadId, clientId, input.value)
+      }
+      // An open lead with a plan is worth the plan's price (it is what the sale
+      // will take), so the estimate is kept but does not show. Say so, or an
+      // agent comparing values would send it again forever.
+      const planNow = await env.DB.prepare(
+        `SELECT pl.name, pl.value FROM properties p JOIN plans pl ON pl.id = p.plan_id AND pl.client_id = p.client_id
+          WHERE p.id = ?1 AND p.client_id = ?2`,
+      )
+        .bind(leadId, clientId)
+        .first<{ name: string; value: number }>()
+      if (planNow && input.value !== null && Number(planNow.value) !== input.value) {
+        warnings.push(`value_from_plan: this lead is on ${planNow.name}, so it is valued at ${planNow.value} until it is won; the estimate was kept`)
+      }
     }
   }
 

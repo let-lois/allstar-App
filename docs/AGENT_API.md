@@ -46,7 +46,8 @@ Content-Type:  application/json
 - Field names are `snake_case` and stable. New fields may be **added** in v1; none will be renamed,
   removed or change meaning. Ignore fields you do not know.
 - Money is **whole US dollars**. Times are **epoch milliseconds** (UTC).
-- An absent value is `null`, never a missing field.
+- On a lead, an absent value is `null`, never a missing field. Upsert results leave out the
+  optional `message`, `candidates`, `placed` and `dry_run` when they don't apply.
 - Errors are `{"error": "words a person can read", "code": "machine_code"}` with these codes:
 
 | Status | `code` | Meaning | What to do |
@@ -129,7 +130,7 @@ Every read returns leads in this one shape, and so does every upsert result.
 |---|---|
 | `contact` | The primary contact, or `null` when nobody's name is on the door yet. Name-only doors are normal. |
 | `rep` | `null` = unassigned. `active: false` = the rep has left. Map both to your **"No Rep"** user. |
-| `value` | The sale's value once won; before that, the open estimate (`null` if unknown). |
+| `value` | The sale's value once won. Before that: the plan's price if a plan is chosen (what the sale will take), else the estimate, else `null`. |
 | `sale` | Present once the lead has been won. `status: "cancelled"` = it was won, then moved off Won. |
 | `dnc` | `true` when the household asked not to be contacted. Turn **DND on** in your CRM. |
 | `notes` | The 10 most recent. `source: "crm"` marks notes you wrote — don't send those back to the CRM. |
@@ -139,10 +140,11 @@ Every read returns leads in this one shape, and so does every upsert result.
 ### `GET /team`
 
 ```json
-{ "team": [ { "name": "Riley Rep", "email": "riley@example.com", "role": "rep", "active": true } ] }
+{ "team": [ { "name": "Riley Rep", "email": "riley@example.com", "role": "field_rep", "active": true } ] }
 ```
 
-Match CRM users to team members by email. A rep who has left stays listed with `active: false`.
+`role` is `field_rep`, `manager`, `client_admin` or `super_admin`. Match CRM users to team members
+by email. A rep who has left stays listed with `active: false`.
 
 ### `GET /changes` — the change feed
 
@@ -175,7 +177,9 @@ How it behaves:
   "now" instead of reading history.
 - **What is on it:** changes **people** make in the app — door outcomes, statuses set in the
   console (single or bulk), lead and contact edits, notes, plan and sale-value edits, rep
-  assignments made from the console, erasures.
+  assignments made from the console, erasures — and changes that alter how a lead reads without
+  touching it: a rep switched off or back on (every lead of theirs, so `rep.active` reaches the
+  CRM), and a plan renamed, repriced or deleted (every lead on it).
 - **What is not:** anything *you* write through `/leads/upsert`, and anything the inbound
   GoHighLevel webhook writes. Those came from the CRM, so they are never echoed back to you. CSV
   imports and map-territory reshuffles of unworked leads are also not on the feed (use
@@ -209,7 +213,7 @@ order, in `results`; one bad lead does not stop the others.
 |---|---|---|
 | `lead_id` | string | Our id. The strongest match; use it whenever you have it. |
 | `ghl_contact_id` | string | Your contact id. Matches through the link once linked, and is linked on success. |
-| `ghl_opportunity_id` | string | Your opportunity id. Linked on success, returned in `lead.ghl`. |
+| `ghl_opportunity_id` | string | Your opportunity id — one per house, so the best CRM id to match on. Linked on success, returned in `lead.ghl`. |
 | `name` *or* `first_name` + `last_name` | string | The homeowner. |
 | `phone`, `email` | string | |
 | `address1`, `city`, `state`, `zip` | string | Used to match, and to create a lead that is not in the app yet. |
@@ -218,7 +222,7 @@ order, in `results`; one bad lead does not stop the others.
 | `status` | one of `/meta` statuses | Moves the lead. `won` opens the sale (credited to the lead's rep, never to the key's admin); leaving `won` cancels it. |
 | `crm_stage` | string \| `null` | Your stage name, shown on the lead. Label only. |
 | `plan` | plan name or id \| `null` | Sets the plan (and, if sold, the sale's plan and price). Case-insensitive name match against active plans; unknown → `plan_not_found` warning. |
-| `value` | number \| `null` | Whole dollars. On a won lead it sets the **sale value** (recorded as "Set from the CRM"); otherwise the open estimate. |
+| `value` | number \| `null` | Whole dollars. On a won lead it sets the **sale value** (recorded as "Set from the CRM"); `null` is ignored there, since a sale always has a value. On an open lead it sets the estimate — but an open lead **on a plan** is valued at the plan's price, so you get a `value_from_plan` warning and `lead.value` stays the plan price. |
 | `notes` | `[{ "id", "body", "created_at"? }]` (≤20) | Adds notes. `id` is **your** stable note id: sending the same id again does nothing, or updates the body if you edited it. |
 | `allow_dnc_lift` | boolean | Required to move a Do Not Contact lead to any other status. Without it you get a `dnc_protected` warning and nothing changes. |
 | `force_create` | boolean | Create a new lead at a new address even though its phone/email already belongs to another lead (see matching). |
@@ -245,24 +249,31 @@ order, in `results`; one bad lead does not stop the others.
 | `unchanged` | Matched; everything already agreed | No |
 | `not_found` | `lead_id` not in your company, or nothing matched and no `address1` to create at | No |
 | `ambiguous` | More than one possible lead. `candidates` lists their ids. Resend with `lead_id` (or `force_create`) | No |
-| `conflict` | Your `lead_id` and `ghl_contact_id` point at different leads. Resend with `relink: true` if you mean it | No |
+| `conflict` | Two things you sent point at different leads: `lead_id` vs a CRM link (resend with `relink: true` if you mean it), or a CRM link vs the address (resend with `lead_id`) | No |
 | `blocked` | The address was erased from the app (privacy) and will not be re-created | No |
 | `invalid` | A field had the wrong type or was too long; `message` says which | No |
 | `error` | We failed part-way through (our fault). Part of it may have been applied | Maybe — send the same lead again; every field sets a target value, so a repeat is safe |
 
 **Warnings** never stop the rest of the update. Each is a sentence that starts with a code —
-`rep_not_found:`, `plan_not_found:`, `dnc_protected:`, `link_kept:`, `note_elsewhere:` — so match
-on the text before the first colon. Log them.
+`rep_not_found:`, `plan_not_found:`, `dnc_protected:`, `link_kept:`, `note_elsewhere:`,
+`value_from_plan:` (and, from the webhook only, `same_person:`) — so match on the text before the
+first colon. Log them.
 
 ### How a CRM lead is matched to an app lead
 
 In this order; the first that answers wins:
 
 1. `lead_id`.
-2. `ghl_contact_id`, through the link table.
+2. `ghl_opportunity_id`, then `ghl_contact_id`, through the link table. **A link is checked
+   against the address you send.** One GoHighLevel contact can own several houses (a landlord, a
+   family that moved), so a contact id with a *different* house's address is not taken as a match:
+   if another lead is at that address you get `conflict`; if no lead is there, `ambiguous` (send
+   `lead_id`, or `force_create: true` to add the new house). Prefer sending `ghl_opportunity_id` —
+   it is per house.
 3. **The address.** Same street line once normalised (`Lane`/`Ln.`, `North`/`N`, capitals and
    punctuation all agree), and the same 5-digit ZIP when both sides have one, else the same city.
-   A different unit (`Apt 2`) is a different door.
+   A different unit (`Apt 2`) is a different door. If one side has only a ZIP and the other only
+   a city, it can't tell whether it is the same town and answers `ambiguous` — send both.
 4. **Phone or email — only when you sent no address.** A landlord's number on ten houses must
    not merge ten doors.
 
@@ -375,9 +386,11 @@ unaffected by that switch.
 
 The "Leads from GoHighLevel" webhook URL on the Integrations page still works and now uses the
 same matching (address, then phone/email), so a contact at an existing house no longer becomes a
-second pin. It only adds leads and fills blanks. As **custom data** on the workflow's webhook
-action it also accepts `rep_email` and `crm_stage`. It does **not** change status or sales — use
-this API for that.
+second pin. It only adds leads and fills blanks: a new house whose phone or email is already on
+another lead is still added (GoHighLevel never retries a webhook, so there is nobody to ask). As
+**custom data** on the workflow's webhook action it also accepts `rep_email` (used only for a lead
+with no rep yet — it never moves or unassigns a rep) and `crm_stage`. It does **not** change
+status, sales or reps — use this API for that.
 
 ---
 
