@@ -1,3 +1,4 @@
+import { recordLeadChanges } from './lead-changes'
 import type { Env, SessionUser } from './types'
 import { bindChunks } from './d1'
 import { record } from './audit'
@@ -68,11 +69,15 @@ export async function assignProperties(
     const placeholders = chunk.map((_, n) => `?${n + 4}`).join(',')
     const res = await env.DB.prepare(
       `UPDATE properties SET assigned_rep_id = ?1, updated_at = ?2
-        WHERE client_id = ?3 AND id IN (${placeholders})`,
+        WHERE client_id = ?3 AND id IN (${placeholders})
+        RETURNING id`,
     )
       .bind(input.repId, now, actor.clientId, ...chunk)
-      .run()
-    assigned += res.meta.changes ?? 0
+      .all<{ id: string }>()
+    const moved = (res.results ?? []).map((r) => r.id)
+    assigned += moved.length
+    // The rep is part of the CRM's copy of the lead.
+    await recordLeadChanges(env, actor.clientId, moved)
   }
 
   await record(env, actor, {
@@ -188,11 +193,14 @@ export async function assignTerritory(
     if (input.action === 'remove') return { error: 'The unassigned bucket has no reps to take off.', status: 400 }
     const result = await env.DB.prepare(
       `UPDATE properties SET assigned_rep_id = ?1, updated_at = ?2
-        WHERE client_id = ?3 AND territory_id IS NULL`,
+        WHERE client_id = ?3 AND territory_id IS NULL
+        RETURNING id`,
     )
       .bind(input.repId, now, actor.clientId)
-      .run()
-    const assigned = result.meta.changes ?? 0
+      .all<{ id: string }>()
+    const moved = (result.results ?? []).map((r) => r.id)
+    await recordLeadChanges(env, actor.clientId, moved)
+    const assigned = moved.length
     await record(env, actor, {
       action: 'territory.assigned',
       targetType: 'territory',
@@ -223,11 +231,14 @@ export async function assignTerritory(
     await clearTerritoryReps(env, input.territoryId)
     const result = await env.DB.prepare(
       `UPDATE properties SET assigned_rep_id = NULL, updated_at = ?1
-        WHERE client_id = ?2 AND territory_id = ?3`,
+        WHERE client_id = ?2 AND territory_id = ?3
+        RETURNING id`,
     )
       .bind(now, actor.clientId, input.territoryId)
-      .run()
-    assigned = result.meta.changes ?? 0
+      .all<{ id: string }>()
+    const moved = (result.results ?? []).map((r) => r.id)
+    await recordLeadChanges(env, actor.clientId, moved)
+    assigned = moved.length
   } else if (action === 'remove') {
     await removeTerritoryRep(env, input.territoryId, input.repId!)
   } else {
@@ -237,11 +248,14 @@ export async function assignTerritory(
     if (reps.length === 1) {
       const result = await env.DB.prepare(
         `UPDATE properties SET assigned_rep_id = ?1, updated_at = ?2
-          WHERE client_id = ?3 AND territory_id = ?4 AND assigned_rep_id IS NULL`,
+          WHERE client_id = ?3 AND territory_id = ?4 AND assigned_rep_id IS NULL
+          RETURNING id`,
       )
         .bind(input.repId, now, actor.clientId, input.territoryId)
-        .run()
-      assigned = result.meta.changes ?? 0
+        .all<{ id: string }>()
+      const moved = (result.results ?? []).map((r) => r.id)
+      await recordLeadChanges(env, actor.clientId, moved)
+      assigned = moved.length
     }
   }
 

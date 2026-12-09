@@ -1473,6 +1473,50 @@ export function apiGhlWebhook(token: string, rotate = false) {
   })
 }
 
+/**
+ * Turn the built-in contact push on or off. Off once the company's own agent
+ * writes their CRM through the agent API, so there is one writer, not two.
+ */
+export function apiSetGhlSettings(token: string, input: { pushContacts: boolean }) {
+  return request<{ pushContacts: boolean }>('/api/integrations/ghl/settings', {
+    method: 'PUT',
+    token,
+    body: input,
+  })
+}
+
+/** A key for the agent API, as the console sees it: a hint, never the key. */
+export interface AgentKeyDTO {
+  id: string
+  name: string
+  hint: string
+  createdAt: number
+  createdBy: string | null
+  lastUsedAt: number | null
+  revokedAt: number | null
+}
+
+export function apiAgentKeys(token: string) {
+  return request<{ keys: AgentKeyDTO[] }>('/api/integrations/agent-keys', { token })
+}
+
+/** The plaintext `key` is in this response and nowhere else, ever. */
+export function apiCreateAgentKey(token: string, name: string) {
+  return request<{ key: string; apiKey: AgentKeyDTO }>('/api/integrations/agent-keys', {
+    method: 'POST',
+    token,
+    body: { name },
+  })
+}
+
+export function apiRevokeAgentKey(token: string, id: string) {
+  return request<{ ok: true }>(`/api/integrations/agent-keys/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+    token,
+    body: {},
+  })
+}
+
 export function apiDisconnectGhl(token: string) {
   return request<{ ok: true; dropped: number }>('/api/integrations/ghl', {
     method: 'DELETE',

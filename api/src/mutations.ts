@@ -7,13 +7,10 @@ import { canImport } from './import'
 import { parseBoundary, polygonAreaSqMiles, territoryFor, type TerritoryShape } from './geo'
 import { cancelDeal, recomputeDailyStats, setLeadPlan, syncDealToStatus, updateDeal, winDeal } from './deals'
 
-/** The statuses a person may set by hand; the same list the office's bulk change allows. */
-const SETTABLE_STATUSES = new Set(['new', 'contacted', 'follow_up', 'working', 'appointment', 'quoted', 'won', 'lost', 'dnc'])
-const STATUS_WORDS: Record<string, string> = {
-  new: 'New', contacted: 'Contacted', follow_up: 'Follow-up', working: 'Working', appointment: 'Appointment',
-  quoted: 'Quoted', won: 'Won', lost: 'Lost', dnc: 'Do Not Contact',
-}
 import type { Env, Mutation, MutationResult, SessionUser } from './types'
+// The statuses a person may set by hand; the same list the office's bulk change allows.
+import { SETTABLE_STATUSES, STATUS_WORDS } from './lead-status'
+import { recordLeadChanges } from './lead-changes'
 
 /**
  * The write path.
@@ -352,6 +349,8 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
           num(p.createdAt) ?? Date.now(),
         )
         .run()
+      // A note is news for the CRM's copy of the lead too.
+      await recordLeadChanges(env, user.clientId, [propertyId])
       return
     }
 
@@ -786,6 +785,7 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
       )
         .bind(m.id, user.clientId, propertyId, user.id, summary, Date.now())
         .run()
+      await recordLeadChanges(env, user.clientId, [propertyId])
       return
     }
 
@@ -808,6 +808,7 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
       )
         .bind(m.id, user.clientId, propertyId, user.id, summary, Date.now())
         .run()
+      await recordLeadChanges(env, user.clientId, [propertyId])
       return
     }
 

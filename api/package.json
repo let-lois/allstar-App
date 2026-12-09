@@ -47,6 +47,7 @@
     "smoke:integrations": "node scripts/smoke-integrations.mjs",
     "smoke:crm-push": "node scripts/smoke-crm-push.mjs",
     "smoke:crm-inbound": "node scripts/smoke-crm-inbound.mjs",
+    "smoke:agent-api": "node scripts/smoke-agent-api.mjs",
     "smoke:erase": "node scripts/smoke-erase.mjs",
     "smoke:stale": "node scripts/smoke-stale.mjs",
     "smoke:money": "node scripts/smoke-closed-value.mjs",

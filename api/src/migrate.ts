@@ -757,6 +757,43 @@ const MIGRATIONS: Migration[] = [
          WHERE dedupe_key IS NOT NULL AND status = 'pending'`,
     ],
   },
+  /*
+    The agent API: keys a company's own software signs in with, the feed of
+    lead changes it reads, and the CRM stage label it writes back. Mirrors
+    schema.sql — see the commentary there for why each exists.
+  */
+  {
+    id: '030-agent-api',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_keys (
+         id           TEXT PRIMARY KEY,
+         client_id    TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+         name         TEXT NOT NULL,
+         key_hash     TEXT NOT NULL UNIQUE,
+         key_hint     TEXT NOT NULL,
+         created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+         created_at   INTEGER NOT NULL,
+         last_used_at INTEGER,
+         revoked_at   INTEGER,
+         revoked_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+         window_start INTEGER NOT NULL DEFAULT 0,
+         window_count INTEGER NOT NULL DEFAULT 0
+       )`,
+      `CREATE INDEX IF NOT EXISTS api_keys_by_client ON api_keys(client_id)`,
+      `CREATE TABLE IF NOT EXISTS lead_changes (
+         seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+         client_id    TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+         property_id  TEXT NOT NULL,
+         at           INTEGER NOT NULL,
+         UNIQUE (client_id, property_id)
+       )`,
+      `CREATE INDEX IF NOT EXISTS lead_changes_feed ON lead_changes(client_id, seq)`,
+      {
+        sql: 'ALTER TABLE properties ADD COLUMN crm_stage TEXT',
+        skipIfColumn: { table: 'properties', column: 'crm_stage' },
+      },
+    ],
+  },
 ]
 
 async function hasColumn(

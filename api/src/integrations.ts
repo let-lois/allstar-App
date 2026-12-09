@@ -1,4 +1,5 @@
 import { record } from './audit'
+import { recordLeadChanges } from './lead-changes'
 import { baseFor, ping } from './ghl'
 import { NoIntegrationKey, open, seal, tokenHint } from './secretbox'
 import type { Env, SessionUser } from './types'
@@ -500,6 +501,15 @@ export async function noteSuccess(
 export interface GhlConfig {
   /** Which calendar an appointment is booked into. Absent means do not sync them. */
   calendarId?: string
+  /**
+   * Whether the built-in sync sends contacts. On unless turned off.
+   *
+   * Exists for the company whose own agent writes their CRM through the agent
+   * API. Two writers into one CRM is how duplicates are made — the built-in
+   * push matches on phone or email, the agent on address too — so once the
+   * agent is doing the job the office turns this off and there is one writer.
+   */
+  pushContacts: boolean
 }
 
 export async function readGhlConfig(
@@ -513,14 +523,57 @@ export async function readGhlConfig(
     .bind(clientId, provider)
     .first<{ config: string }>()
   try {
-    const parsed = JSON.parse(row?.config ?? '{}') as GhlConfig
+    const parsed = JSON.parse(row?.config ?? '{}') as Record<string, unknown>
     const calendarId = typeof parsed.calendarId === 'string' ? parsed.calendarId.trim() : ''
-    return calendarId ? { calendarId } : {}
+    const pushContacts = parsed.pushContacts !== false
+    return calendarId ? { calendarId, pushContacts } : { pushContacts }
   } catch {
     // A blob we cannot read is treated as no settings at all, which fails
-    // closed: appointments stop syncing rather than being sent somewhere odd.
-    return {}
+    // closed for appointments: they stop syncing rather than being sent
+    // somewhere odd. Contacts keep their default.
+    return { pushContacts: true }
   }
+}
+
+/**
+ * Turn the built-in contact push on or off. Merged into `config`, like the
+ * calendar, so it never clobbers a neighbouring setting.
+ */
+export async function setGhlSettings(
+  env: Env,
+  user: SessionUser,
+  input: { pushContacts?: unknown },
+  provider: Provider = 'ghl',
+): Promise<{ ok: true; pushContacts: boolean } | { ok: false; error: string; status: number }> {
+  if (typeof input.pushContacts !== 'boolean') {
+    return { ok: false, status: 400, error: 'pushContacts must be true or false.' }
+  }
+  const row = await env.DB.prepare(
+    `SELECT config FROM client_integrations WHERE client_id = ?1 AND provider = ?2`,
+  )
+    .bind(user.clientId, provider)
+    .first<{ config: string }>()
+  if (!row) return { ok: false, status: 404, error: 'No CRM is connected.' }
+  let current: Record<string, unknown> = {}
+  try {
+    current = JSON.parse(row.config ?? '{}') as Record<string, unknown>
+  } catch {
+    current = {}
+  }
+  current.pushContacts = input.pushContacts
+  await env.DB.prepare(
+    `UPDATE client_integrations SET config = ?3 WHERE client_id = ?1 AND provider = ?2`,
+  )
+    .bind(user.clientId, provider, JSON.stringify(current))
+    .run()
+  await record(env, user, {
+    action: 'integration.settings_changed',
+    targetType: 'integration',
+    targetId: provider,
+    targetLabel: provider.toUpperCase(),
+    detail: { pushContacts: input.pushContacts },
+  })
+  return { ok: true, pushContacts: input.pushContacts }
 }
 
 /**
@@ -614,6 +667,19 @@ export async function queueForCrm(
   payload: unknown,
   dedupeKey?: string,
 ): Promise<void> {
+  /*
+    Every change a person makes to a lead also goes on the agent API's feed.
+    Here because this function is already called at every one of those points
+    — a visit, a status set by hand, an edit, the office's bulk change — and a
+    second list of call sites would drift from the first. It does not depend on
+    a CRM being connected: the feed is for whatever software the company
+    points at it. It never throws.
+  */
+  if (event === 'contact.upsert') {
+    const propertyId = (payload as { propertyId?: unknown })?.propertyId
+    if (typeof propertyId === 'string') await recordLeadChanges(env, clientId, [propertyId])
+  }
+
   try {
     /*
       An appointment needs a calendar to land in, and nobody has to give us one.
@@ -633,6 +699,12 @@ export async function queueForCrm(
       const { calendarId } = await readGhlConfig(env, clientId)
       if (!calendarId) return
     }
+    // The office turned the built-in contact push off because their own agent
+    // writes their CRM. One writer, not two.
+    if (event === 'contact.upsert') {
+      const { pushContacts } = await readGhlConfig(env, clientId)
+      if (!pushContacts) return
+    }
 
     await enqueue(env, clientId, { event, payload, dedupeKey })
   } catch (err) {
@@ -642,10 +714,31 @@ export async function queueForCrm(
       ours. Recording it there would show an admin a broken CRM when what is
       broken is us.
     */
-    console.error('crm queue failed', {
-      clientId,
-      event,
-      error: err instanceof Error ? err.message : String(err),
-    })
+    const message = err instanceof Error ? err.message : String(err)
+    console.error('crm queue failed', { clientId, event, error: message })
+    /*
+      And where an admin will see it. Logging alone is how every CRM send failed
+      for weeks unnoticed: a missing index made each queue write throw, this
+      swallowed it, the rep saw "Saved and uploaded", and the only record was a
+      Worker log nobody was reading. The console's error list is read; one row
+      per failed queue write is the right amount of noise for something that
+      should never happen.
+    */
+    try {
+      await env.DB.prepare(
+        `INSERT INTO error_log (id, client_id, user_id, at, method, route, status, operation, records, message, ms)
+         VALUES (?1,?2,NULL,?3,'QUEUE','crm.queue',500,?4,1,?5,0)`,
+      )
+        .bind(
+          `ERR-${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`,
+          clientId,
+          Date.now(),
+          event,
+          `Could not queue a CRM update: ${message}`.slice(0, 500),
+        )
+        .run()
+    } catch {
+      // The Worker log above has it.
+    }
   }
 }

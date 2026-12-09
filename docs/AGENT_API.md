@@ -1,0 +1,419 @@
+# AllStar Field App — Agent API
+
+**Version 1** · for software a company runs on its own behalf, such as an AI assistant that
+administers its GoHighLevel sub-account.
+
+This API is how the Field App and your CRM stay in step without a person re-typing anything:
+
+- **App → CRM.** You read a **change feed**: every lead a person touched in the app (an outcome at
+  a door, a status set in the console, a new rep, a note, a plan or sale value, an erasure), as the
+  lead is *now*. You decide what to write to your CRM.
+- **CRM → App.** You **upsert** leads: create a door that started in the CRM, or update one the
+  app already has with the rep, status, stage label, value, notes, Do Not Contact and your CRM ids.
+
+The app never calls your CRM on your agent's behalf, and your agent never needs a person's login.
+
+---
+
+## 1. Getting a key
+
+1. In the Field App console: **Settings → Integrations → Agent API keys**.
+2. Name the key after what will use it (e.g. "Hermes CRM assistant") and press **Make a key**.
+3. Copy the key (`alsk_…`) straight into your agent's secret store. **It is shown once.** The app
+   keeps only a hash; if it is lost, make a new one and revoke the old one.
+
+Facts about keys that matter for how you run them:
+
+| | |
+|---|---|
+| Scope | One company. The key alone decides whose data a request reads or writes. |
+| Acts as | The admin who made it. Activity and notes written through the API are attributed to that person, labelled "from the CRM". |
+| Stops working when | It is revoked, or the admin who made it is deactivated or is no longer an admin. Effective immediately. |
+| Limit | 300 requests per minute per key → `429` with `Retry-After` (seconds). |
+| Active keys | At most 5 per company, so you can rotate without downtime: make the new key, deploy it, revoke the old one. |
+
+Never put a key in a web page, a browser extension or a shared document. The API sends no CORS
+headers; it is for server-to-server use only.
+
+## 2. Basics
+
+```
+Base URL:      https://allstar-api.josh-af6.workers.dev/api/agent/v1
+Auth header:   Authorization: Bearer alsk_…
+Content-Type:  application/json
+```
+
+- Field names are `snake_case` and stable. New fields may be **added** in v1; none will be renamed,
+  removed or change meaning. Ignore fields you do not know.
+- Money is **whole US dollars**. Times are **epoch milliseconds** (UTC).
+- An absent value is `null`, never a missing field.
+- Errors are `{"error": "words a person can read", "code": "machine_code"}` with these codes:
+
+| Status | `code` | Meaning | What to do |
+|---|---|---|---|
+| 400 | `bad_request` | Malformed query or JSON body | Fix the request |
+| 401 | `unauthorized` | Missing, unknown, revoked or orphaned key (deliberately not told apart) | Check the key in the console's key list |
+| 404 | `not_found` | Unknown endpoint, or a lead that is not in your company | — |
+| 413 | `too_large` | Body over 256 KB, or more than 25 leads in one upsert | Split it |
+| 429 | `rate_limited` | Over 300 requests/minute | Wait `Retry-After` seconds |
+| 500 | `server_error` | Our fault | Retry with backoff. Every endpoint is safe to repeat: reads change nothing, and an upsert sets target values, so sending it twice lands the same as once |
+
+## 3. Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/me` | Check the key; see which company and admin it acts as |
+| GET | `/meta` | The vocabulary: statuses, door outcomes, the price list (plans) |
+| GET | `/team` | Team members' names and emails, for matching to CRM users |
+| GET | `/changes?after=<seq>&limit=<1-100>` | The change feed (app → CRM) |
+| GET | `/leads?status=<a,b>&after_id=<id>&limit=<1-100>` | Leads by status, for a first backfill |
+| GET | `/leads/<lead_id>` | One lead |
+| POST | `/leads/upsert` | Create or update one lead, or up to 25 (CRM → app) |
+
+### `GET /me`
+
+```json
+{ "company": "AllStar", "key": "Hermes CRM assistant",
+  "acting_as": { "name": "Curtis", "email": "curtis@example.com" }, "feed_position": 4182 }
+```
+
+### `GET /meta`
+
+```json
+{
+  "statuses": [ { "code": "new", "label": "New" }, { "code": "contacted", "label": "Contacted" },
+                { "code": "follow_up", "label": "Follow-up" }, { "code": "working", "label": "Working" },
+                { "code": "appointment", "label": "Appointment" }, { "code": "quoted", "label": "Quoted" },
+                { "code": "won", "label": "Won" }, { "code": "lost", "label": "Lost" },
+                { "code": "dnc", "label": "Do Not Contact" } ],
+  "outcomes": [ { "code": "interested", "sets_status": "working" }, { "code": "sold", "sets_status": "won" }, … ],
+  "plans":    [ { "id": "plan_…", "name": "Gig 1000", "value": 1200, "active": true } ]
+}
+```
+
+### The lead object
+
+Every read returns leads in this one shape, and so does every upsert result.
+
+```json
+{
+  "lead_id": "p_48ed3245c83617e6f4d73113",
+  "status": "won",
+  "status_label": "Won",
+  "last_outcome": "sold",
+  "last_visit_at": 1796849407250,
+  "next_action_at": null,
+  "next_action_label": null,
+  "crm_stage": "Sale Closed, Waiting for Install",
+  "dnc": false,
+  "address": { "address1": "13224 Gaffney Lane", "city": "Round Rock", "state": "TX", "zip": "78664",
+               "lat": 30.51, "lng": -97.68 },
+  "contact": { "name": "Pat Doorstep", "first_name": "Pat", "last_name": "Doorstep",
+               "phone": "(512) 555-0101", "email": "pat@example.com" },
+  "contacts": [ { "name": "Pat Doorstep", "phone": "(512) 555-0101", "email": "pat@example.com",
+                  "relationship": null, "primary": true } ],
+  "rep": { "name": "Riley Rep", "email": "riley@example.com", "active": true },
+  "plan": { "id": "plan_…", "name": "Gig 1000", "value": 1200 },
+  "value": 1200,
+  "sale": { "status": "won", "value": 1200, "plan_name": "Gig 1000", "won_at": 1796849407250,
+            "rep_email": "riley@example.com" },
+  "tags": [],
+  "notes": [ { "id": "n_…", "body": "Wants fiber, call after 5", "created_at": 1796849407250,
+               "author_name": "Riley Rep", "source": "app" } ],
+  "ghl": { "contact_id": "abc123", "opportunity_id": "opp456" },
+  "updated_at": 1796849409000
+}
+```
+
+| Field | Notes |
+|---|---|
+| `contact` | The primary contact, or `null` when nobody's name is on the door yet. Name-only doors are normal. |
+| `rep` | `null` = unassigned. `active: false` = the rep has left. Map both to your **"No Rep"** user. |
+| `value` | The sale's value once won; before that, the open estimate (`null` if unknown). |
+| `sale` | Present once the lead has been won. `status: "cancelled"` = it was won, then moved off Won. |
+| `dnc` | `true` when the household asked not to be contacted. Turn **DND on** in your CRM. |
+| `notes` | The 10 most recent. `source: "crm"` marks notes you wrote — don't send those back to the CRM. |
+| `ghl` | Your ids, as linked by an earlier upsert (or the built-in sync). |
+| `crm_stage` | Whatever stage label you last sent. Shown on the lead; never changes app behaviour. |
+
+### `GET /team`
+
+```json
+{ "team": [ { "name": "Riley Rep", "email": "riley@example.com", "role": "rep", "active": true } ] }
+```
+
+Match CRM users to team members by email. A rep who has left stays listed with `active: false`.
+
+### `GET /changes` — the change feed
+
+```
+GET /changes?after=0&limit=50
+```
+
+```json
+{
+  "changes": [
+    { "seq": 4181, "lead_id": "p_…", "changed_at": 1796849407250, "deleted": false, "lead": { … } },
+    { "seq": 4182, "lead_id": "p_…", "changed_at": 1796849412000, "deleted": true,  "lead": null }
+  ],
+  "next_after": 4182,
+  "has_more": false
+}
+```
+
+How it behaves:
+
+- **One entry per lead.** A lead edited five times since you last looked appears once, at the
+  position of its latest change, with its current state. Treat each entry as *"this lead's current
+  state; sync it"*, not as an event.
+- **`seq` only increases**, in the order changes were saved. Store `next_after` after you have
+  processed a page and pass it back as `after`. Nothing can land behind your cursor.
+- **`has_more: true`** → fetch again straight away with the new `after`.
+- **`deleted: true`** → the office erased the lead (usually a privacy request). `lead` is `null`.
+  Decide with the business what the CRM should do; at minimum stop syncing it.
+- **`after=latest`** → returns no changes and the current position: use it once to start from
+  "now" instead of reading history.
+- **What is on it:** changes **people** make in the app — door outcomes, statuses set in the
+  console (single or bulk), lead and contact edits, notes, plan and sale-value edits, rep
+  assignments made from the console, erasures.
+- **What is not:** anything *you* write through `/leads/upsert`, and anything the inbound
+  GoHighLevel webhook writes. Those came from the CRM, so they are never echoed back to you. CSV
+  imports and map-territory reshuffles of unworked leads are also not on the feed (use
+  `GET /leads` to backfill them if you need to).
+
+Poll every 30–60 seconds. One request when there is nothing new is cheap.
+
+### `GET /leads` — backfill
+
+```
+GET /leads?status=working,appointment,quoted,won&limit=100
+GET /leads?status=working,appointment,quoted,won&limit=100&after_id=p_7d70…
+```
+
+`{ "leads": [ … ], "next_after_id": "p_…", "has_more": true }`. Paged by `lead_id`. Use it once
+when you first connect, then live off the feed (start the feed at `after=latest` *before* the
+backfill so nothing between them is missed).
+
+### `GET /leads/<lead_id>`
+
+`{ "lead": { … } }` or `404`.
+
+### `POST /leads/upsert` — CRM → app
+
+Send one lead as the body, or `{ "leads": [ … ] }` with up to 25. A batch answers per lead, in
+order, in `results`; one bad lead does not stop the others.
+
+**Every field is optional.** Send only what you want to set. A field you leave out is left alone.
+
+| Field | Type | Effect |
+|---|---|---|
+| `lead_id` | string | Our id. The strongest match; use it whenever you have it. |
+| `ghl_contact_id` | string | Your contact id. Matches through the link once linked, and is linked on success. |
+| `ghl_opportunity_id` | string | Your opportunity id. Linked on success, returned in `lead.ghl`. |
+| `name` *or* `first_name` + `last_name` | string | The homeowner. |
+| `phone`, `email` | string | |
+| `address1`, `city`, `state`, `zip` | string | Used to match, and to create a lead that is not in the app yet. |
+| `contact_mode` | `"fill"` (default) \| `"replace"` | `fill`: only fill blanks on the app's contact. `replace`: the CRM's name/phone/email win. |
+| `rep_email` | string \| `null` | Assigns the active team member with that email. `null` or `""` unassigns. An email that is not an active member **unassigns** and returns a `rep_not_found` warning — so your "No Rep" user (who is not on the app's team) maps to *unassigned*, as intended. |
+| `status` | one of `/meta` statuses | Moves the lead. `won` opens the sale (credited to the lead's rep, never to the key's admin); leaving `won` cancels it. |
+| `crm_stage` | string \| `null` | Your stage name, shown on the lead. Label only. |
+| `plan` | plan name or id \| `null` | Sets the plan (and, if sold, the sale's plan and price). Case-insensitive name match against active plans; unknown → `plan_not_found` warning. |
+| `value` | number \| `null` | Whole dollars. On a won lead it sets the **sale value** (recorded as "Set from the CRM"); otherwise the open estimate. |
+| `notes` | `[{ "id", "body", "created_at"? }]` (≤20) | Adds notes. `id` is **your** stable note id: sending the same id again does nothing, or updates the body if you edited it. |
+| `allow_dnc_lift` | boolean | Required to move a Do Not Contact lead to any other status. Without it you get a `dnc_protected` warning and nothing changes. |
+| `force_create` | boolean | Create a new lead at a new address even though its phone/email already belongs to another lead (see matching). |
+| `relink` | boolean | Point the lead's CRM links at the ids you sent even if they are linked elsewhere. |
+| `dry_run` | boolean | Match and report, write nothing. |
+
+**Result** (single lead, or each item of `results`):
+
+```json
+{
+  "result": "updated",
+  "lead_id": "p_48ed…",
+  "matched_by": "address",
+  "changed": ["phone", "email", "rep", "status", "ghl_contact_id"],
+  "warnings": [],
+  "lead": { … }
+}
+```
+
+| `result` | Meaning | Wrote anything? |
+|---|---|---|
+| `created` | A new door was added (geocoded with the free Census geocoder; `placed: false` if it could not be put on the map) | Yes |
+| `updated` | Matched; `changed` lists what moved | Yes |
+| `unchanged` | Matched; everything already agreed | No |
+| `not_found` | `lead_id` not in your company, or nothing matched and no `address1` to create at | No |
+| `ambiguous` | More than one possible lead. `candidates` lists their ids. Resend with `lead_id` (or `force_create`) | No |
+| `conflict` | Your `lead_id` and `ghl_contact_id` point at different leads. Resend with `relink: true` if you mean it | No |
+| `blocked` | The address was erased from the app (privacy) and will not be re-created | No |
+| `invalid` | A field had the wrong type or was too long; `message` says which | No |
+| `error` | We failed part-way through (our fault). Part of it may have been applied | Maybe — send the same lead again; every field sets a target value, so a repeat is safe |
+
+**Warnings** never stop the rest of the update. Each is a sentence that starts with a code —
+`rep_not_found:`, `plan_not_found:`, `dnc_protected:`, `link_kept:`, `note_elsewhere:` — so match
+on the text before the first colon. Log them.
+
+### How a CRM lead is matched to an app lead
+
+In this order; the first that answers wins:
+
+1. `lead_id`.
+2. `ghl_contact_id`, through the link table.
+3. **The address.** Same street line once normalised (`Lane`/`Ln.`, `North`/`N`, capitals and
+   punctuation all agree), and the same 5-digit ZIP when both sides have one, else the same city.
+   A different unit (`Apt 2`) is a different door.
+4. **Phone or email — only when you sent no address.** A landlord's number on ten houses must
+   not merge ten doors.
+
+It **refuses to guess**: two leads at one address, or a *new* address whose phone/email belongs
+to an existing lead, comes back `ambiguous` with `candidates` and writes nothing. That second
+case is exactly the "order sheet already made the contact" situation, so check the candidates
+and resend with the right `lead_id`.
+
+What an upsert never does: change a lead's street address (the door is the door), lift Do Not
+Contact without `allow_dnc_lift`, re-create an erased address, or appear on your own change feed.
+
+---
+
+## 4. Running a two-way sync with this API (recommended design)
+
+### State your agent keeps
+
+- `feed_after` — the last `next_after` you fully processed.
+- Per lead, the **last state you synced** (status, stage, rep email, value, DNC, note ids) and the
+  CRM contact/opportunity ids. This is what makes the sync converge instead of ping-pong.
+
+### First run
+
+1. `GET /changes?after=latest` → save `next_after` as `feed_after`.
+2. `GET /leads?status=working,appointment,quoted,won,dnc` → for each, run *App → CRM* below.
+
+### Every 30–60 seconds: App → CRM
+
+```
+page = GET /changes?after=feed_after
+for each change:
+    if change.deleted: stop syncing that lead in the CRM (business decides what else); continue
+    lead = change.lead
+    find the CRM contact: lead.ghl.contact_id, else search the CRM by address, then phone/email
+    compute what the CRM should look like (see the mappings below)
+    write only the fields that differ from the CRM *and* from your stored last-synced state
+    if you created a contact/opportunity: POST /leads/upsert { lead_id, ghl_contact_id, ghl_opportunity_id }
+    store the new last-synced state
+save page.next_after as feed_after; if page.has_more, loop
+```
+
+### When the CRM changes: CRM → App
+
+From a GoHighLevel webhook, or a periodic check of recently updated opportunities:
+
+```
+if the change matches your stored last-synced state: ignore it  (it is your own write echoing)
+POST /leads/upsert {
+  lead_id (if linked) or ghl_contact_id + address/phone/email,
+  status (mapped from the stage), crm_stage, rep_email, value, notes, ghl_opportunity_id
+}
+store the returned lead as the last-synced state
+```
+
+**Why this cannot loop:** the app never puts your writes on the feed, and you never write a value
+that already matches what you last synced. Both halves are needed: GoHighLevel *does* fire its own
+webhooks for changes your agent makes, so the second rule is what stops that echo.
+
+**Conflicts:** if both sides changed the same lead since your last sync, take the newer one
+(`lead.updated_at` vs. the CRM record's last-updated time). Doors move faster than the CRM before
+a sale; the CRM owns everything after it.
+
+### Status and stage mapping for AllStar's Sales Pipeline
+
+**Map on the stage's id, not its name.** "Commission Pending - This Friday 12/11" is renamed every
+week; its id is not. Look the pipeline up once (GoHighLevel: `GET /opportunities/pipelines`) and
+keep an id → row map. Always send the current stage name as `crm_stage` so the app shows it.
+
+*App → CRM* (create the contact + opportunity when the status first reaches **working** or later):
+
+| App status | CRM stage | Notes |
+|---|---|---|
+| `new` | — | Don't create anything. Update the contact if it is already linked. |
+| `contacted`, `follow_up`, `working` (Interested) | 2. Lead Contacted | Create contact + opportunity if missing. |
+| `appointment`, `quoted` | 3. Negotiation | |
+| `won` | 4. Sale Closed, Waiting for Install | **Only move forward.** If the opportunity is already at stage 4 or later, leave it — the order sheet or the office got there first. |
+| `lost` | — | Mark the opportunity lost (GoHighLevel opportunity status), don't change the stage. |
+| `dnc` | — | Turn DND on for the contact; mark the opportunity lost/abandoned. |
+
+Opportunity monetary value = `lead.value`. Assigned user = the CRM user whose email is
+`lead.rep.email`; if `lead.rep` is `null` or `lead.rep.active` is `false`, use **No Rep**.
+Notes: copy `lead.notes` with `source: "app"` that you have not copied before.
+
+*CRM → App* (send `status` + `crm_stage`):
+
+| CRM stage | App `status` |
+|---|---|
+| 1. Prospect | `new` — only for a lead that is new to the app; don't move an app lead backwards to `new` |
+| 2. Lead Contacted | `contacted` |
+| 3. Negotiation | `quoted` |
+| 4. Sale Closed, Waiting for Install | `won` |
+| 5–13 (Install Delayed … Install Paid and Complete) | `won` — the sale stands; only `crm_stage` changes |
+| 14. Chargeback Pending - Deduct Friday | `won` *(AllStar to confirm)* |
+| 15. Chargeback | `lost` — cancels the sale in the app's numbers *(AllStar to confirm)* |
+| 16. Cancelled Orders | `lost` — cancels the sale |
+
+Assigned user → `rep_email` (the user's email; **No Rep** → `null`). Opportunity value → `value`.
+DND turned on in the CRM → `status: "dnc"`. DND turned off in the CRM does **not** lift Do Not
+Contact in the app unless the office decides it should (`allow_dnc_lift: true`).
+
+### The built-in sync, and why to turn it off
+
+The app also has a simple built-in sync (Integrations → GoHighLevel) that pushes contacts, tagged
+`allstar-<status>`, and sends Do Not Contact as DND. Once your agent is writing contacts, turn off
+**"Send contacts with the built-in sync"** on the Integrations page so there is exactly one writer
+— two writers that match contacts differently is how duplicates are made. The agent feed is
+unaffected by that switch.
+
+### The inbound webhook (optional, simpler)
+
+The "Leads from GoHighLevel" webhook URL on the Integrations page still works and now uses the
+same matching (address, then phone/email), so a contact at an existing house no longer becomes a
+second pin. It only adds leads and fills blanks. As **custom data** on the workflow's webhook
+action it also accepts `rep_email` and `crm_stage`. It does **not** change status or sales — use
+this API for that.
+
+---
+
+## 5. Worked example
+
+A rep marks 13224 Gaffney Lane **Sold** at the door; the order sheet had already made the
+contact and a "Sale Closed" opportunity in GoHighLevel.
+
+1. Feed: `{ "lead_id": "p_48ed…", "lead": { "status": "won", "ghl": { "contact_id": null }, … } }`
+2. Agent searches GoHighLevel by address, finds the order-sheet contact `abc123` and its
+   opportunity `opp456` already at stage 4. Per the table it does not move the stage. It sets the
+   assigned user from `lead.rep.email` if different, and copies new app notes.
+3. Agent links them so the next sync is direct:
+
+   ```bash
+   curl -s "$BASE/leads/upsert" -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+     -d '{"lead_id":"p_48ed…","ghl_contact_id":"abc123","ghl_opportunity_id":"opp456",
+          "crm_stage":"Sale Closed, Waiting for Install"}'
+   ```
+
+4. A week later the office moves the opportunity to **Install Delayed**. The agent sends
+   `{"ghl_contact_id":"abc123","status":"won","crm_stage":"Install Delayed"}` → `updated`,
+   `changed: ["crm_stage"]`. Nothing comes back on the feed.
+
+---
+
+## 6. Testing your side
+
+- Use `"dry_run": true` on upserts until matching behaves as you expect.
+- `GET /me` is the cheapest health check.
+- Make a separate key for testing and revoke it afterwards; the key list shows when each was last
+  used.
+- The app's own end-to-end test for this API is `npm run smoke:agent-api` (in `api/`); it is the
+  executable version of this document.
+
+## Changelog
+
+- **v1** — first release: keys, change feed, backfill, single-lead read, upsert with address
+  matching, rep by email, status/sale, stage label, value, notes, DNC, CRM id links.

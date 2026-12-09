@@ -1,5 +1,7 @@
 import { record } from './audit'
 import { bindChunks } from './d1'
+import { propertyIdFor } from './import'
+import { recordLeadChanges } from './lead-changes'
 import type { Env, SessionUser } from './types'
 
 /**
@@ -189,10 +191,10 @@ async function eraseOne(
   // Tenant-scoped, like every id crossing this boundary. Erasing another
   // company's lead would be the worst possible version of this bug.
   const property = await env.DB.prepare(
-    `SELECT id, address1 FROM properties WHERE id = ?1 AND client_id = ?2`,
+    `SELECT id, address1, city, state, zip FROM properties WHERE id = ?1 AND client_id = ?2`,
   )
     .bind(propertyId, actor.clientId)
-    .first<{ id: string; address1: string }>()
+    .first<{ id: string; address1: string; city: string | null; state: string | null; zip: string | null }>()
 
   /*
     Read the file keys before deleting anything. After the row is gone there is
@@ -251,6 +253,36 @@ async function eraseOne(
     .bind(actor.clientId, propertyId, actor.id, actor.name, why.slice(0, 500), keys.length, Date.now())
     .run()
 
+  /*
+    The address, blocked as well as the id.
+
+    A lead created at the door carries an id the phone made up, while an
+    import, the GoHighLevel webhook and the agent API all derive a new lead's
+    id from its address. Blocking only the first meant the same household came
+    straight back through any of the others — erased from the app, re-created
+    by the next CRM sync. Tombstoning the address-derived id as well closes
+    that, and it is the id the import preview shows, so the existing
+    "allow back" control lifts it.
+  */
+  if (property) {
+    const addressId = await propertyIdFor(actor.clientId, {
+      ref: 'erase',
+      address1: property.address1,
+      city: property.city ?? undefined,
+      state: property.state ?? undefined,
+      zip: property.zip ?? undefined,
+    })
+    if (addressId !== propertyId) {
+      await env.DB.prepare(
+        `INSERT OR REPLACE INTO deletions
+           (client_id, entity, entity_id, actor_id, actor_name, reason, photos, at)
+         VALUES (?1,'property',?2,?3,?4,?5,0,?6)`,
+      )
+        .bind(actor.clientId, addressId, actor.id, actor.name, why.slice(0, 500), Date.now())
+        .run()
+    }
+  }
+
   if (!property) {
     // Nothing to destroy, but the block is now in place — which is the part that
     // matters for an address that could otherwise be re-imported.
@@ -307,6 +339,14 @@ async function eraseOne(
   await env.DB.prepare(`DELETE FROM properties WHERE id = ?1 AND client_id = ?2`)
     .bind(propertyId, actor.clientId)
     .run()
+  // The opportunity link goes with the contact link above, and the agent's
+  // feed learns the lead is gone so the CRM side can act on it.
+  await env.DB.prepare(
+    `DELETE FROM integration_links WHERE client_id = ?1 AND kind = 'opportunity' AND local_id = ?2`,
+  )
+    .bind(actor.clientId, propertyId)
+    .run()
+  await recordLeadChanges(env, actor.clientId, [propertyId])
 
   await record(env, actor, {
     action: 'lead.erased',
