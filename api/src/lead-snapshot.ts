@@ -1,5 +1,7 @@
 import { bindChunks } from './d1'
-import { STATUS_WORDS } from './lead-status'
+import { STATUS_WORDS, isLeadStatus } from './lead-status'
+import { readPipeline } from './pipeline'
+import { effectiveStage } from './pipeline-rules'
 import type { Env } from './types'
 
 /**
@@ -26,6 +28,12 @@ export interface LeadSnapshot {
   next_action_label: string | null
   /** The stage label the CRM last wrote back. Read-only in the app. */
   crm_stage: string | null
+  /**
+   * The company's pipeline stage this lead is in (Settings → Pipeline), or null
+   * when the company has set none up or none fits its status. `ghl_stage_id`
+   * is the GoHighLevel stage the company paired it with, if any.
+   */
+  stage: { id: string; name: string; behaves_as: string; ghl_stage_id: string | null; ghl_pipeline_id: string | null } | null
   dnc: boolean
   address: {
     address1: string
@@ -83,13 +91,14 @@ export async function leadSnapshots(
   const out = new Map<string, LeadSnapshot>()
   const wanted = [...new Set(ids.filter(Boolean))]
   if (wanted.length === 0) return out
+  const pipeline = await readPipeline(env, clientId)
 
   for (const chunk of bindChunks(wanted, 1)) {
     const holes = chunk.map((_, n) => `?${n + 2}`).join(',')
 
     const props = await env.DB.prepare(
       `SELECT p.id, p.address1, p.city, p.state, p.zip, p.lat, p.lng, p.status, p.last_outcome,
-              p.last_visit_at, p.next_action_at, p.next_action_label, p.crm_stage, p.tags,
+              p.last_visit_at, p.next_action_at, p.next_action_label, p.crm_stage, p.stage_id, p.tags,
               p.opportunity_value,
               -- Not every change touches the lead row (a note, a sale value, a rep or
               -- plan edit), but each is recorded on the feed: the later of the two is
@@ -168,6 +177,7 @@ export async function leadSnapshots(
       const saleWon = p.sale_status === 'won'
       const link = linkBy.get(p.id) ?? { contact: null, opportunity: null }
       const name = primary ? splitName(String(primary.name)) : null
+      const stage = isLeadStatus(p.status) ? effectiveStage(pipeline, { status: p.status, stageId: p.stage_id }) : undefined
 
       out.set(p.id, {
         lead_id: p.id,
@@ -178,6 +188,15 @@ export async function leadSnapshots(
         next_action_at: p.next_action_at ?? null,
         next_action_label: p.next_action_label ?? null,
         crm_stage: p.crm_stage ?? null,
+        stage: stage
+          ? {
+              id: stage.id,
+              name: stage.name,
+              behaves_as: stage.behavesAs,
+              ghl_stage_id: stage.ghlStageId ?? null,
+              ghl_pipeline_id: stage.ghlPipelineId ?? null,
+            }
+          : null,
         dnc: p.status === 'dnc',
         address: {
           address1: p.address1,

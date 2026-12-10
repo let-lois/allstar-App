@@ -6,6 +6,8 @@ import { LEAD_STATUSES, STATUS_WORDS } from './lead-status'
 import { OUTCOME_TO_STATUS } from './mutations'
 import { parseUpsert, upsertLead, type UpsertResult } from './lead-sync'
 import { readGhlConfig, setGhlSettings } from './integrations'
+import { readPipeline } from './pipeline'
+import { defaultStageFor } from './pipeline-rules'
 import type { Env } from './types'
 
 /**
@@ -59,11 +61,22 @@ export async function handleAgentRequest(env: Env, req: Request, route: string, 
 
     /* --- the vocabulary: statuses, outcomes, plans ---------------------- */
     if (route === 'meta' && req.method === 'GET') {
-      const plans = await listPlans(env, clientId)
+      const [plans, pipeline] = await Promise.all([listPlans(env, clientId), readPipeline(env, clientId)])
       return reply({
         statuses: LEAD_STATUSES.map((s) => ({ code: s, label: STATUS_WORDS[s] })),
         outcomes: Object.entries(OUTCOME_TO_STATUS).map(([code, status]) => ({ code, sets_status: status ?? null })),
         plans: plans.map((p) => ({ id: p.id, name: p.name, value: p.value, active: p.active })),
+        // The company's pipeline (Settings → Pipeline), in order, and the stage
+        // each status lands on when nobody has chosen one.
+        stages: pipeline.stages.map((st) => ({
+          id: st.id,
+          name: st.name,
+          behaves_as: st.behavesAs,
+          hidden: st.hidden,
+          ghl_stage_id: st.ghlStageId ?? null,
+          ghl_pipeline_id: st.ghlPipelineId ?? null,
+        })),
+        stage_for_status: Object.fromEntries(LEAD_STATUSES.map((s) => [s, defaultStageFor(pipeline, s)?.id ?? null])),
       })
     }
 

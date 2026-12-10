@@ -4,7 +4,8 @@ import { geocode, useCensusBase } from './geocode'
 import { parseBoundary, polygonAreaSqMiles, territoryFor, type TerritoryShape } from './geo'
 import { addressKey, propertyIdFor } from './import'
 import { linkIds, localIdFor, remoteIdFor } from './integrations'
-import { isLeadStatus, STATUS_WORDS } from './lead-status'
+import { isLeadStatus, STATUS_WORDS, type LeadStatusCode } from './lead-status'
+import { findStage, readPipeline, stageLabel, stageMove } from './pipeline'
 import { EXTERNAL_NOTE_PREFIX } from './lead-snapshot'
 import type { Env, SessionUser } from './types'
 
@@ -70,6 +71,10 @@ export interface LeadUpsertInput {
   /** Present-and-null (or "") unassigns. Absent leaves the rep alone. */
   rep_email?: string | null
   status?: string
+  /** One of the company's stages, by our id; null hands the lead back to its status's stage. */
+  stage_id?: string | null
+  /** One of the company's stages, by the GoHighLevel stage id paired with it in Settings → Pipeline. */
+  ghl_stage_id?: string
   crm_stage?: string | null
   plan?: string | null
   value?: number | null
@@ -191,6 +196,25 @@ export function parseUpsert(raw: unknown, source: SyncSource): Parsed {
         return { ok: false, message: `status must be one of: ${Object.keys(STATUS_WORDS).join(', ')}` }
       }
       out.status = b.status
+    }
+    if ('stage_id' in b) {
+      if (b.stage_id === null || b.stage_id === '') out.stage_id = null
+      else {
+        const v = str(b.stage_id, LIMITS.id, 'stage_id')
+        if (v instanceof Error) return { ok: false, message: v.message }
+        out.stage_id = v ?? null
+      }
+    }
+    if (b.ghl_stage_id !== undefined && b.ghl_stage_id !== null && b.ghl_stage_id !== '') {
+      const v = str(b.ghl_stage_id, LIMITS.id, 'ghl_stage_id')
+      if (v instanceof Error) return { ok: false, message: v.message }
+      if (v) out.ghl_stage_id = v
+    }
+    if (out.stage_id !== undefined && out.ghl_stage_id !== undefined) {
+      return { ok: false, message: 'send stage_id or ghl_stage_id, not both' }
+    }
+    if (out.status !== undefined && (out.stage_id !== undefined || out.ghl_stage_id !== undefined)) {
+      return { ok: false, message: 'send a stage or a status, not both: the stage decides the status (see stages in /meta)' }
     }
     if ('plan' in b) {
       if (b.plan === null || b.plan === '') out.plan = null
@@ -608,7 +632,7 @@ export async function upsertLead(
   }
 
   const lead = await env.DB.prepare(
-    `SELECT id, city, state, zip, status, assigned_rep_id, crm_stage, opportunity_value, plan_id
+    `SELECT id, city, state, zip, status, assigned_rep_id, crm_stage, opportunity_value, plan_id, stage_id
        FROM properties WHERE id = ?1 AND client_id = ?2`,
   )
     .bind(leadId, clientId)
@@ -622,6 +646,7 @@ export async function upsertLead(
       crm_stage: string | null
       opportunity_value: number | null
       plan_id: string | null
+      stage_id: string | null
     }>()
   if (!lead) {
     return { result: 'not_found', lead_id: null, matched_by: null, changed, warnings, message: 'That lead no longer exists.' }
@@ -731,19 +756,51 @@ export async function upsertLead(
     await write(`UPDATE properties SET crm_stage = ?3 WHERE id = ?1 AND client_id = ?2`, leadId, clientId, input.crm_stage)
   }
 
+  /* --- the company's pipeline stage --------------------------------------- */
+  // A stage decides a status (pipeline.ts): the lead keeps its status if that
+  // fits the stage, or takes the one the stage behaves as. The status that
+  // follows goes through the status step below, with its DNC and sale rules.
+  let wantedStatus = input.status
+  if (input.stage_id !== undefined || input.ghl_stage_id !== undefined) {
+    const cfg = await readPipeline(env, clientId)
+    const stage = input.stage_id === null ? null : findStage(cfg, { id: input.stage_id ?? undefined, ghlStageId: input.ghl_stage_id })
+    if (stage === undefined) {
+      warnings.push(
+        input.ghl_stage_id
+          ? `stage_not_found: no stage in Settings → Pipeline is paired with GoHighLevel stage ${input.ghl_stage_id}; the lead's stage and status are unchanged`
+          : `stage_not_found: this company has no stage ${input.stage_id}; the lead's stage and status are unchanged`,
+      )
+    } else {
+      const current = (isLeadStatus(lead.status) ? lead.status : 'new') as LeadStatusCode
+      const move = stageMove(cfg, current, stage)
+      if (lead.status === 'dnc' && move.status !== 'dnc' && !input.allow_dnc_lift) {
+        warnings.push('dnc_protected: this lead is Do Not Contact; send allow_dnc_lift: true to move it to that stage')
+      } else {
+        if (move.stageId !== (lead.stage_id ?? null)) {
+          changed.push('stage')
+          await write(`UPDATE properties SET stage_id = ?3 WHERE id = ?1 AND client_id = ?2`, leadId, clientId, move.stageId)
+          if (move.status === lead.status) {
+            await activity('status', `Stage set to ${stageLabel(cfg, current, move.stageId)} (was ${stageLabel(cfg, current, lead.stage_id)}) ${via}`)
+          }
+        }
+        wantedStatus = move.status
+      }
+    }
+  }
+
   /* --- status, and the sale that follows it ------------------------------ */
-  if (input.status && input.status !== lead.status) {
+  if (wantedStatus && wantedStatus !== lead.status) {
     if (lead.status === 'dnc' && !input.allow_dnc_lift) {
       warnings.push('dnc_protected: this lead is Do Not Contact; send allow_dnc_lift: true to change its status')
     } else if (actor) {
       changed.push('status')
       if (!dry) {
         await env.DB.prepare('UPDATE properties SET status = ?3 WHERE id = ?1 AND client_id = ?2')
-          .bind(leadId, clientId, input.status)
+          .bind(leadId, clientId, wantedStatus)
           .run()
-        await activity('status', `Status set to ${STATUS_WORDS[input.status] ?? input.status} (was ${STATUS_WORDS[lead.status] ?? lead.status}) ${via}`)
+        await activity('status', `Status set to ${STATUS_WORDS[wantedStatus] ?? wantedStatus} (was ${STATUS_WORDS[lead.status] ?? lead.status}) ${via}`)
         // Credited to the lead's rep — never to the admin whose key this is.
-        await syncDealToStatus(env, actor, leadId, input.status, { repId, wonAt: Date.now() })
+        await syncDealToStatus(env, actor, leadId, wantedStatus, { repId, wonAt: Date.now() })
       }
     }
   }
@@ -775,7 +832,7 @@ export async function upsertLead(
     const sale = await env.DB.prepare(`SELECT value, status FROM deals WHERE id = ?1 AND client_id = ?2`)
       .bind(dealIdFor(leadId), clientId)
       .first<{ value: number; status: string }>()
-    const statusNow = changed.includes('status') ? input.status : lead.status
+    const statusNow = changed.includes('status') ? wantedStatus : lead.status
     if (sale?.status === 'won' || (dry && statusNow === 'won')) {
       if (input.value !== null && (!sale || Number(sale.value) !== input.value)) {
         changed.push('value')
