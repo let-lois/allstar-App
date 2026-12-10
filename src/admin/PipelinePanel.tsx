@@ -343,19 +343,19 @@ export function PipelinePanel() {
               someone put in a particular stage stays there while its status still fits that stage.
             </p>
           </div>
-          <div className="grid gap-x-6 gap-y-2 px-5 py-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-x-8 gap-y-2 px-5 py-4 md:grid-cols-2">
             {STATUSES.map((st) => {
               const auto = defaultStageFor({ ...draft, stageForStatus: { ...draft.stageForStatus, [st]: undefined } }, st)
               return (
-                <label key={st} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="font-medium">{STATUS_LABEL[st]}</span>
+                <label key={st} className="flex items-center gap-3 text-sm">
+                  <span className="w-28 shrink-0 font-medium">{STATUS_LABEL[st]}</span>
                   <select
                     value={draft.stageForStatus[st] ?? ''}
                     disabled={!canEdit}
                     onChange={(e) =>
                       change((d) => ({ ...d, stageForStatus: { ...d.stageForStatus, [st]: e.target.value || undefined } }))
                     }
-                    className={`${input} w-52`}
+                    className={`${input} min-w-0 flex-1`}
                     data-testid={`pipeline-status-${st}`}
                   >
                     <option value="">Automatic{auto ? ` (${auto.name})` : ' (no stage)'}</option>

@@ -1488,7 +1488,11 @@ export default function AdminLeads() {
                   {(() => {
                     const stage = effectiveStage(pipeline, p)
                     return stage && stage.name.toLowerCase() !== STATUS_LABEL[p.status].toLowerCase() ? (
-                      <span className="block truncate text-xs font-medium text-ink-soft" data-testid="lead-row-stage">
+                      <span
+                        className="mt-0.5 inline-block max-w-full truncate rounded border border-line bg-surface-sunk px-1.5 text-[11px] font-semibold text-ink-soft"
+                        title={`Stage: ${stage.name}`}
+                        data-testid="lead-row-stage"
+                      >
                         {stage.name}
                       </span>
                     ) : null
