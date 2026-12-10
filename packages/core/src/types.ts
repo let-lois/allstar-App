@@ -173,6 +173,14 @@ export interface Property {
    * the plan its sale takes when it is won.
    */
   plan?: Pick<Plan, 'id' | 'name' | 'value'>
+  /**
+   * The company pipeline stage someone chose for this lead. Which stage it is
+   * in is worked out from this and its status (`effectiveStage` in pipeline.ts):
+   * the choice holds only while the status still fits it.
+   */
+  stageId?: string
+  /** The stage name the company's CRM last sent. Shown only when no stages are set up. */
+  crmStage?: string
 }
 
 /**
@@ -511,6 +519,8 @@ export type MutationKind =
   | 'deal.update'
   /** The plan a lead is being sold, on any lead. */
   | 'property.plan'
+  /** A lead put in one of the company's pipeline stages, by the office. */
+  | 'property.stage'
 
 export interface Mutation {
   id: string

@@ -17,6 +17,8 @@ import { cityLine, moneyFull, relativeLower } from '../lib/format'
 import type { LeadStatus, NoteTag } from '../types'
 import { NOTE_TAGS, STATUS_LABEL } from '../data/outcomes'
 import { leadValue } from '@allstar/core/deals'
+import { effectiveStage, statusForStage } from '@allstar/core/pipeline'
+import { StagePill } from '../components/property/StagePill'
 
 /**
  * Lead / property profile.
@@ -55,6 +57,17 @@ export function PropertyDetail() {
   const [editTags, setEditTags] = useState<string[]>([])
   const user = useAppStore((s) => s.user)
   const dncLocked = property?.status === 'dnc' && user?.role === 'field_rep'
+  /*
+    The company's pipeline stage. Everyone sees which one a lead is in; the
+    office may put a lead in one (managers and admins, as on the server). A
+    stage picked here decides the status, so the status select shows what it
+    will become; a status picked by hand lets go of any stage chosen before.
+  */
+  const pipeline = useAppStore((s) => s.pipeline)
+  const setLeadStage = useAppStore((s) => s.setLeadStage)
+  const canStage = pipeline.stages.length > 0 && !!user && user.role !== 'field_rep'
+  const [editStage, setEditStage] = useState<string>('')
+  const [stagePicked, setStagePicked] = useState(false)
   const [editBusy, setEditBusy] = useState(false)
   // Newest first, the same order the Photos section shows them in.
   const allPhotos = useAppStore((s) => s.photos)
@@ -111,6 +124,8 @@ export function PropertyDetail() {
       email: contact?.email ?? '',
     })
     setEditStatus(property.status)
+    setEditStage(effectiveStage(pipeline, property)?.id ?? '')
+    setStagePicked(false)
     setEditTags(property.tags ?? [])
     setEditError(null)
     setEditOpen(true)
@@ -126,8 +141,11 @@ export function PropertyDetail() {
         zip: edit.zip,
         contact: { name: edit.name, phone: edit.phone, email: edit.email },
         tags: editTags,
-        ...(dncLocked ? {} : { status: editStatus }),
+        ...(dncLocked || stagePicked ? {} : { status: editStatus }),
       })
+      if (stagePicked && editStage !== (effectiveStage(pipeline, property)?.id ?? '')) {
+        await setLeadStage(property.id, editStage || null)
+      }
       setEditOpen(false)
     } catch (err) {
       setEditError(err instanceof Error && err.message ? err.message : 'Could not save that. Nothing was changed.')
@@ -218,6 +236,7 @@ export function PropertyDetail() {
 
           <div className="mt-3.5 flex flex-wrap items-center gap-2">
             <StatusPill status={property.status} />
+            <StagePill property={property} />
             <OutcomePill code={property.lastOutcome} />
             {(property.tags ?? []).map((t) => (
               <span
@@ -323,11 +342,45 @@ export function PropertyDetail() {
         }
       >
         <div className="space-y-4 pt-1" data-testid="lead-edit">
+          {canStage && (
+            <label className="block">
+              <span className="mb-1.5 block text-[13px] font-medium text-ink-soft">Stage</span>
+              <select
+                value={editStage}
+                onChange={(e) => {
+                  const next = pipeline.stages.find((st) => st.id === e.target.value)
+                  setEditStage(e.target.value)
+                  setStagePicked(true)
+                  if (next) setEditStatus(statusForStage(pipeline, next, property.status))
+                }}
+                disabled={editBusy}
+                className="field h-[52px]"
+                data-testid="lead-edit-stage"
+              >
+                {!editStage && <option value="">No stage</option>}
+                {pipeline.stages
+                  .filter((st) => !st.hidden || st.id === editStage)
+                  .map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name}
+                    </option>
+                  ))}
+              </select>
+              <span className="mt-1 block text-[12.5px] leading-snug text-ink-mute">
+                Sets the status too, when the stage needs another.
+              </span>
+            </label>
+          )}
           <label className="block">
             <span className="mb-1.5 block text-[13px] font-medium text-ink-soft">Status</span>
             <select
               value={editStatus}
-              onChange={(e) => setEditStatus(e.target.value as LeadStatus)}
+              onChange={(e) => {
+                const status = e.target.value as LeadStatus
+                setEditStatus(status)
+                setStagePicked(false)
+                setEditStage(effectiveStage(pipeline, { status, stageId: undefined })?.id ?? '')
+              }}
               disabled={editBusy || dncLocked}
               className="field h-[52px]"
               data-testid="lead-edit-status"

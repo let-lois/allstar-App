@@ -25,6 +25,7 @@ import { VISITED_WINDOWS, matchesVisited, type VisitedWindow } from '../lib/lead
 import { FOLLOW_UP_FILTERS, matchesFollowUp, openTaskByLead, type FollowUpFilter } from '../lib/followups'
 import { APPOINTMENT_FILTERS, appointmentsByLead, byNextAppointment, matchesAppointment, type AppointmentFilter } from '../lib/appointments'
 import { leadPlanName, leadValue } from '@allstar/core/deals'
+import { effectiveStage } from '@allstar/core/pipeline'
 
 /**
  * Every lead, from a desk.
@@ -121,6 +122,8 @@ const failed = describeError
 export default function AdminLeads() {
   const properties = useAppStore((s) => s.properties)
   const plans = useAppStore((s) => s.plans)
+  // The company's pipeline stages, when it has set them up (Settings → Pipeline).
+  const pipeline = useAppStore((s) => s.pipeline)
   const territories = useAppStore((s) => s.territories)
   const team = useAppStore((s) => s.team)
   const mode = useAppStore((s) => s.mode)
@@ -146,6 +149,8 @@ export default function AdminLeads() {
   const [followFilter, setFollowFilter] = useState<FollowUpFilter>('any')
   // 'any', 'none' (no plan), or a plan id: the plan the lead is on — its sale's when sold.
   const [planFilter, setPlanFilter] = useState<string>('any')
+  // 'any', 'none' (in no stage) or a stage id: the stage the lead shows now.
+  const [stageFilter, setStageFilter] = useState<string>('any')
   const taskRows = useAppStore((s) => s.tasks)
   const openTasks = useMemo(() => openTaskByLead(Object.values(taskRows)), [taskRows])
   const appointmentRows = useAppStore((s) => s.appointments)
@@ -154,7 +159,7 @@ export default function AdminLeads() {
   // they start open, so the territory the manager came for is in view.
   const [filtersShown, setFiltersShown] = useState(() => params.has('territory'))
   const activeFilterCount =
-    Number(status !== 'all') + Number(repFilter !== 'all') + Number(territoryFilter !== 'all') + Number(visited !== 'any') + Number(apptFilter !== 'any') + Number(followFilter !== 'any') + Number(planFilter !== 'any')
+    Number(status !== 'all') + Number(repFilter !== 'all') + Number(territoryFilter !== 'all') + Number(visited !== 'any') + Number(apptFilter !== 'any') + Number(followFilter !== 'any') + Number(planFilter !== 'any') + Number(stageFilter !== 'any')
   const resetFilters = () => {
     setStatus('all')
     setRepFilter('all')
@@ -263,6 +268,7 @@ export default function AdminLeads() {
     if (apptFilter !== 'any') list = list.filter((p) => matchesAppointment(appts.get(p.id), apptFilter))
     if (followFilter !== 'any') list = list.filter((p) => matchesFollowUp(openTasks.get(p.id), followFilter, timezone))
     if (planFilter !== 'any') list = list.filter((p) => (leadPlanId(p) ?? 'none') === planFilter)
+    if (stageFilter !== 'any') list = list.filter((p) => (effectiveStage(pipeline, p)?.id ?? 'none') === stageFilter)
 
     const sorted = [...list]
     if (sort === 'address') sorted.sort((a, b) => a.address1.localeCompare(b.address1))
@@ -272,7 +278,7 @@ export default function AdminLeads() {
     else if (sort === 'appointment') sorted.sort((a, b) => byNextAppointment(appts.get(a.id), appts.get(b.id)))
     else sorted.sort((a, b) => (b.lastVisitAt ?? 0) - (a.lastVisitAt ?? 0))
     return sorted
-  }, [properties, query, status, repFilter, territoryFilter, visited, sort, timezone, apptFilter, appts, followFilter, openTasks, planFilter])
+  }, [properties, query, status, repFilter, territoryFilter, visited, sort, timezone, apptFilter, appts, followFilter, openTasks, planFilter, stageFilter, pipeline])
 
   const page = rows.slice(0, shown)
 
@@ -880,6 +886,24 @@ export default function AdminLeads() {
             </option>
           ))}
         </select>
+        {pipeline.stages.length > 0 && (
+          <select
+            value={stageFilter}
+            onChange={(e) => setStageFilter(e.target.value)}
+            className="focusable min-h-[40px] rounded-field border border-line bg-surface px-2 text-sm"
+            aria-label="Stage"
+            data-testid="leads-stage-filter"
+          >
+            <option value="any">Any stage</option>
+            <option value="none">No stage</option>
+            {pipeline.stages.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.name}
+                {st.hidden ? ' (hidden)' : ''}
+              </option>
+            ))}
+          </select>
+        )}
         </div>
       </FilterBar>
 
@@ -1461,6 +1485,14 @@ export default function AdminLeads() {
                     />
                     {STATUS_LABEL[p.status]}
                   </span>
+                  {(() => {
+                    const stage = effectiveStage(pipeline, p)
+                    return stage && stage.name.toLowerCase() !== STATUS_LABEL[p.status].toLowerCase() ? (
+                      <span className="block truncate text-xs font-medium text-ink-soft" data-testid="lead-row-stage">
+                        {stage.name}
+                      </span>
+                    ) : null
+                  })()}
                   {outcome && (
                     <span className="block truncate text-xs text-ink-mute">{outcome.label}</span>
                   )}

@@ -1,4 +1,5 @@
 import type { BadgeInfo, BadgeStatus, LeadStatus, OnboardingStatus, OnboardingStep, Plan, Role } from '../types'
+import type { PipelineConfig } from '@allstar/core/pipeline'
 
 /**
  * The API client.
@@ -1294,6 +1295,8 @@ export interface BootstrapDTO {
    * reading of its absence.
    */
   plans?: Plan[]
+  /** The company's pipeline stages. Absent from a Worker that predates them. */
+  pipeline?: PipelineConfig
   serverTime: number
 }
 
@@ -1323,6 +1326,19 @@ export function apiUpdatePlan(token: string, id: string, patch: Partial<Pick<Pla
 
 export function apiDeletePlan(token: string, id: string) {
   return request<{ id: string; name: string; leads: number; sales: number }>(`/api/plans/${encodeURIComponent(id)}`, { method: 'DELETE', token })
+}
+
+/** The company's pipeline stages, replaced whole. Admins only. */
+export function apiSavePipeline(token: string, pipeline: PipelineConfig) {
+  return request<{ pipeline: PipelineConfig; leadsAffected: number }>('/api/pipeline', { method: 'PUT', body: pipeline, token })
+}
+
+/** The pipelines in the company's GoHighLevel, to fill the stage editor from. Nothing is saved. */
+export function apiGhlPipelines(token: string) {
+  return request<{ pipelines: Array<{ id: string; name: string; stages: Array<{ id: string; name: string }> }> }>(
+    '/api/pipeline/ghl',
+    { token },
+  )
 }
 
 export function apiSaveSettings(token: string, settings: unknown) {
