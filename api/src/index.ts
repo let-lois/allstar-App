@@ -94,6 +94,7 @@ import { exportLeadsCsv } from './export'
 import { persistError, readErrors } from './error-log'
 import { setLeadStatus } from './lead-edit'
 import { createPlan, deletePlan, listPlans, updatePlan } from './deals'
+import { ghlPipelines, readPipeline, savePipeline } from './pipeline'
 import { canReviewConflicts, listConflicts, reviewConflict } from './stale'
 import { applyInbound, clientForSecret, webhookSecret } from './crm-inbound'
 import { handleAgentRequest } from './agent-api'
@@ -1299,6 +1300,31 @@ export default {
         const result = await deletePlan(env, user, decodeURIComponent(planMatch[1]))
         if ('error' in result) return json({ error: result.error }, result.status, cors)
         await recordAudit(env, user, { action: 'plan.deleted', targetType: 'plan', targetId: result.id, targetLabel: result.name, detail: { leads: result.leads, sales: result.sales } })
+        return json(result, 200, cors)
+      }
+
+      /* --- the company's pipeline stages ------------------------------------- */
+      //
+      // Read by anyone signed in (a rep's phone shows a lead's stage); changed
+      // by admins (pipeline.ts says so).
+      if (path === '/api/pipeline' && req.method === 'GET') {
+        return json({ pipeline: await readPipeline(env, user.clientId) }, 200, cors)
+      }
+      if (path === '/api/pipeline' && req.method === 'PUT') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const result = await savePipeline(env, user, body)
+        if ('error' in result) return json({ error: result.error }, result.status, cors)
+        await recordAudit(env, user, {
+          action: 'pipeline.changed',
+          targetType: 'settings',
+          targetLabel: 'Pipeline stages',
+          detail: { stages: result.pipeline.stages.map((s) => `${s.name} (${s.behavesAs}${s.hidden ? ', hidden' : ''})`), leadsAffected: result.leadsAffected },
+        })
+        return json(result, 200, cors)
+      }
+      if (path === '/api/pipeline/ghl' && req.method === 'GET') {
+        const result = await ghlPipelines(env, user)
+        if ('error' in result) return json({ error: result.error }, result.status, cors)
         return json(result, 200, cors)
       }
 

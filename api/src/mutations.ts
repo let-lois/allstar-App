@@ -9,7 +9,8 @@ import { cancelDeal, recomputeDailyStats, setLeadPlan, syncDealToStatus, updateD
 
 import type { Env, Mutation, MutationResult, SessionUser } from './types'
 // The statuses a person may set by hand; the same list the office's bulk change allows.
-import { SETTABLE_STATUSES, STATUS_WORDS } from './lead-status'
+import { SETTABLE_STATUSES, STATUS_WORDS, type LeadStatusCode } from './lead-status'
+import { canSetStage, findStage, readPipeline, stageLabel, stageMove } from './pipeline'
 import { recordLeadChanges } from './lead-changes'
 
 /**
@@ -765,6 +766,58 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
       // A status changed by hand reaches the CRM the same way a rep's outcome
       // does — including a manual Do Not Contact.
       await queueForCrm(env, user.clientId, 'contact.upsert', { propertyId: id }, `contact:${id}`)
+      return
+    }
+
+    /*
+      A lead put in one of the company's pipeline stages, from the office.
+
+      The stage decides the status (pipeline.ts): a lead already of a status
+      that lands on the stage keeps it; any other takes the status the stage
+      behaves as, with the same sale rules as a status set by hand. Only
+      managers and admins get here, and they may lift a Do Not Contact, as
+      they may with a status. `stageId: null` hands the lead back to the stage
+      its status lands on, and changes nothing else.
+    */
+    case 'property.stage': {
+      const propertyId = str(p.propertyId)
+      if (!propertyId) throw new Error('property.stage: missing propertyId')
+      if (!canSetStage(user)) throw new Error('Only a manager or admin can move a lead to a stage.')
+      await assertMayEditProperty(env, user, propertyId)
+      const stageId = str(p.stageId) ?? null
+      const cfg = await readPipeline(env, user.clientId)
+      const stage = stageId ? findStage(cfg, { id: stageId }) : null
+      if (stageId && !stage) throw new Error('That stage no longer exists. Reload to see the current pipeline.')
+      const before = await env.DB.prepare(
+        'SELECT status, stage_id, assigned_rep_id FROM properties WHERE id = ?1 AND client_id = ?2',
+      )
+        .bind(propertyId, user.clientId)
+        .first<{ status: string; stage_id: string | null; assigned_rep_id: string | null }>()
+      if (!before) throw new Error('property not found in this account')
+      const current = (SETTABLE_STATUSES.has(before.status) ? before.status : 'new') as LeadStatusCode
+      const move = stageMove(cfg, current, stage ?? null)
+      if (move.stageId === (before.stage_id ?? null) && move.status === before.status) return
+      const at = Date.now()
+      await env.DB.prepare(
+        'UPDATE properties SET stage_id = ?2, status = ?3, updated_at = ?4 WHERE id = ?1 AND client_id = ?5',
+      )
+        .bind(propertyId, move.stageId, move.status, at, user.clientId)
+        .run()
+      const was = stageLabel(cfg, current, before.stage_id)
+      const now = stageLabel(cfg, move.status, move.stageId)
+      const statusNote = move.status !== before.status ? ` · status ${STATUS_WORDS[move.status] ?? move.status}` : ''
+      // OR IGNORE keyed by the mutation id, as for a status (see above).
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO activity
+           (id, client_id, property_id, rep_id, type, summary, at)
+         VALUES (?1,?2,?3,?4,'status',?5,?6)`,
+      )
+        .bind(m.id, user.clientId, propertyId, user.id, `Stage set to ${now} (was ${was})${statusNote}`, at)
+        .run()
+      if (move.status !== before.status) {
+        await syncDealToStatus(env, user, propertyId, move.status, { repId: before.assigned_rep_id ?? user.id, wonAt: at })
+      }
+      await queueForCrm(env, user.clientId, 'contact.upsert', { propertyId }, `contact:${propertyId}`)
       return
     }
 

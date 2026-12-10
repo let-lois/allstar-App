@@ -93,6 +93,8 @@ const ROUTES = {
   "/api/settings|GET": { how: 'session' },
   // The price list: every rep reads it to pick a plan at the door.
   "/api/plans|GET": { how: 'session' },
+  // The company's pipeline stages: a rep's phone shows which one a lead is in.
+  "/api/pipeline|GET": { how: 'session' },
 
   "/api/invites|POST": { how: 'inline', guard: 'canInvite' },
   "/api/users|GET": { how: 'inline', guard: 'canImport' },
@@ -166,6 +168,9 @@ const ROUTES = {
 
   "/api/settings|POST": { how: 'delegate', fn: 'writeSettings', file: 'settings.ts' },
   "/api/plans|POST": { how: 'delegate', fn: 'createPlan', file: 'deals.ts' },
+  // Admins edit the pipeline and load it from their CRM; pipeline.ts checks.
+  "/api/pipeline|PUT": { how: 'delegate', fn: 'savePipeline', file: 'pipeline.ts' },
+  "/api/pipeline/ghl|GET": { how: 'delegate', fn: 'ghlPipelines', file: 'pipeline.ts' },
   "/api/settings/timezone|POST": { how: 'delegate', fn: 'writeTimezone', file: 'settings.ts' },
   "/api/properties/assign|POST": { how: 'delegate', fn: 'assignProperties', file: 'assign.ts' },
   "/api/properties/territory|POST": { how: 'delegate', fn: 'moveToTerritory', file: 'assign.ts' },

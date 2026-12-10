@@ -104,6 +104,8 @@ export type AuditAction =
   | 'plan.created'
   | 'plan.updated'
   | 'plan.deleted'
+  /** The company's pipeline stages saved from Settings → Pipeline. */
+  | 'pipeline.changed'
 
 export interface AuditEntry {
   action: AuditAction
