@@ -231,7 +231,7 @@ export function IntegrationsPanel() {
           <p className="mt-1.5 text-xs leading-relaxed text-ink-mute">
             Optional, as custom data on the webhook: <span className="font-mono">rep_email</span>{' '}
             (the assigned user&rsquo;s email, to set the rep) and{' '}
-            <span className="font-mono">crm_stage</span> (the opportunity&rsquo;s stage name, shown on
+            <span className="font-mono">crm_stage</span> (the opportunity&rsquo;s stage name, kept with
             the lead). To change a lead&rsquo;s status or sale, use an agent API key below.
           </p>
 

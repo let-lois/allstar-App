@@ -5,6 +5,7 @@ import { leadSnapshots } from './lead-snapshot'
 import { LEAD_STATUSES, STATUS_WORDS } from './lead-status'
 import { OUTCOME_TO_STATUS } from './mutations'
 import { parseUpsert, upsertLead, type UpsertResult } from './lead-sync'
+import { readGhlConfig, setGhlSettings } from './integrations'
 import type { Env } from './types'
 
 /**
@@ -63,6 +64,38 @@ export async function handleAgentRequest(env: Env, req: Request, route: string, 
         statuses: LEAD_STATUSES.map((s) => ({ code: s, label: STATUS_WORDS[s] })),
         outcomes: Object.entries(OUTCOME_TO_STATUS).map(([code, status]) => ({ code, sets_status: status ?? null })),
         plans: plans.map((p) => ({ id: p.id, name: p.name, value: p.value, active: p.active })),
+      })
+    }
+
+    /* --- the company's sync settings the agent may read and change -------- */
+    if (route === 'settings' && (req.method === 'GET' || req.method === 'PATCH')) {
+      if (req.method === 'PATCH') {
+        const text = await req.text()
+        if (text.length > 4096) return fail(413, 'too_large', 'Send at most 4 KB.')
+        let body: Record<string, unknown>
+        try {
+          body = JSON.parse(text) as Record<string, unknown>
+        } catch {
+          return fail(400, 'bad_request', 'The body is not valid JSON.')
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(400, 'bad_request', 'Send a JSON object.')
+        const known = ['built_in_contact_push']
+        const unknown = Object.keys(body).filter((k) => !known.includes(k))
+        if (unknown.length) return fail(400, 'bad_request', `Unknown setting: ${unknown.join(', ')}. Settable: ${known.join(', ')}.`)
+        if ('built_in_contact_push' in body) {
+          const set = await setGhlSettings(env, auth.actor, { pushContacts: body.built_in_contact_push })
+          if (!set.ok) return fail(set.status === 404 ? 409 : set.status, set.status === 404 ? 'not_connected' : 'bad_request', set.error)
+        }
+      }
+      const connected = await env.DB.prepare(
+        `SELECT 1 AS x FROM client_integrations WHERE client_id = ?1 AND provider = 'ghl'`,
+      )
+        .bind(clientId)
+        .first()
+      const { pushContacts } = await readGhlConfig(env, clientId)
+      return reply({
+        built_in_sync_connected: !!connected,
+        built_in_contact_push: !!connected && pushContacts,
       })
     }
 
@@ -176,7 +209,7 @@ export async function handleAgentRequest(env: Env, req: Request, route: string, 
       return reply(batch ? { results: withLeads } : withLeads[0])
     }
 
-    return fail(404, 'not_found', 'No such endpoint. See docs/AGENT_API.md.')
+    return fail(404, 'not_found', 'No such endpoint. See the Agent API document for the list.')
   } catch (err) {
     console.error('agent api failed', { route, error: err instanceof Error ? err.message : String(err) })
     return fail(500, 'server_error', 'Something went wrong on our side. It is safe to retry.')

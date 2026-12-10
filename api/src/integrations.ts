@@ -545,6 +545,8 @@ export async function setGhlSettings(
   input: { pushContacts?: unknown },
   provider: Provider = 'ghl',
 ): Promise<{ ok: true; pushContacts: boolean } | { ok: false; error: string; status: number }> {
+  // Checked here as well as at each route: the console and the agent API both call it.
+  if (!canManageIntegrations(user)) return { ok: false, status: 403, error: 'Not permitted.' }
   if (typeof input.pushContacts !== 'boolean') {
     return { ok: false, status: 400, error: 'pushContacts must be true or false.' }
   }
