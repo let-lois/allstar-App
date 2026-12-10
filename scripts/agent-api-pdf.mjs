@@ -43,6 +43,7 @@ const css = `
   code { font: 8.6pt/1.45 'JetBrains Mono', 'DejaVu Sans Mono', monospace; background: #f1f4f9; padding: 1px 4px; border-radius: 3px; }
   pre { background: #f6f8fb; border: 1px solid #e2e6ee; border-left: 3px solid #1d4ed8; border-radius: 4px; padding: 9px 11px;
         white-space: pre-wrap; word-break: break-word; break-inside: avoid; margin: 8px 0; }
+  code, pre { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; }
   pre code { background: none; padding: 0; }
   table { border-collapse: collapse; width: 100%; margin: 8px 0 10px; font-size: 9pt; break-inside: auto; }
   tr { break-inside: avoid; }

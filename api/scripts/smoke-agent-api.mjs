@@ -471,6 +471,29 @@ try {
     ok(erasePin.ok, 'the office erases a duplicate pin', erasePin.status)
     const tomb = await query(`SELECT COUNT(*) AS n FROM deletions WHERE entity_id = '${q(live.json?.lead_id)}'`)
     ok(Number(tomb[0]?.n) === 0, 'without tombstoning the live lead at the same address', tomb[0]?.n)
+
+    // The webhook: a linked contact sent with another house's address adds that
+    // house rather than filling the linked one's blanks with it.
+    const beforeA = (await agent(key, `leads/${A}`)).json?.lead
+    const moved = await post({ type: 'ContactUpdate', locationId: 'loc_test', id: 'ghl_landlord', address1: '18 Maple Ave', city: 'Round Rock', postalCode: '78665' })
+    ok(moved.status === 'created', 'the webhook adds the other house for a linked contact', JSON.stringify(moved))
+    const afterA = (await agent(key, `leads/${A}`)).json?.lead
+    ok(afterA?.address?.zip === beforeA?.address?.zip && afterA?.address?.address1 === beforeA?.address?.address1, 'and leaves the linked house as it was')
+
+    // updated_at moves for a change that never touches the lead row.
+    const stampBefore = afterA?.updated_at
+    await new Promise((r) => setTimeout(r, 5))
+    await sync('note.create', { id: `n_upd_${stamp}`, propertyId: A, body: 'call after 6', createdAt: Date.now() })
+    const afterNote = (await agent(key, `leads/${A}`)).json?.lead
+    ok(afterNote?.updated_at > stampBefore, 'a note moves the lead\'s updated_at', `${stampBefore} → ${afterNote?.updated_at}`)
+
+    // A rep's new email reaches the CRM through the feed.
+    const before = (await agent(key, 'changes?after=latest')).json?.next_after
+    const newEmail = `riley-new-${stamp}@example.com`
+    const changedEmail = await call(`/api/users/u_rep_${stamp}/email`, { method: 'POST', body: JSON.stringify({ email: newEmail }) }, session)
+    ok(changedEmail.ok, 'the office changes the rep\'s email', changedEmail.status)
+    const emailFeed = await agent(key, `changes?after=${before}`)
+    ok(emailFeed.json?.changes?.find((c) => c.lead_id === A)?.lead?.rep?.email === newEmail, 'and their leads come back on the feed with it')
   }
 
   /* ===== 6. another company, and keys that should no longer work ========= */

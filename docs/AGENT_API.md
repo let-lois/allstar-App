@@ -73,6 +73,7 @@ Content-Type:  application/json
 | 401 | `unauthorized` | Missing, unknown, revoked or orphaned key (deliberately not told apart) | Check the key in the console's key list |
 | 404 | `not_found` | Unknown endpoint, or a lead that is not in your company | — |
 | 413 | `too_large` | Body over 256 KB, or more than 25 leads in one upsert | Split it |
+| 409 | `not_connected` | `PATCH /settings` changed the built-in push, but the built-in sync isn't connected | Nothing to switch off |
 | 429 | `rate_limited` | Over 300 requests/minute | Wait `Retry-After` seconds |
 | 500 | `server_error` | Our fault | Retry with backoff. Every endpoint is safe to repeat: reads change nothing, and an upsert sets target values, so sending it twice lands the same as once |
 
@@ -177,7 +178,8 @@ Every read returns leads in this one shape, and so does every upsert result.
 | `value` | The sale's value once won. Before that: the plan's price if a plan is chosen (what the sale will take), else the estimate, else `null`. |
 | `sale` | Present once the lead has been won. `status: "cancelled"` = it was won, then moved off Won. |
 | `dnc` | `true` when the household asked not to be contacted. Turn **DND on** in your CRM. |
-| `notes` | The 10 most recent. `source: "crm"` marks notes you wrote — don't send those back to the CRM. |
+| `notes` | The 25 most recent. `source: "crm"` marks notes you wrote — don't send those back to the CRM. |
+| `updated_at` | When anything about this lead last changed (including notes, sale value, rep or plan changes). Use it to resolve conflicts. |
 | `ghl` | Your ids, as linked by an earlier upsert (or the built-in sync). |
 | `crm_stage` | Whatever stage label you last sent, kept with the lead. A label only: it never changes how the app treats the lead. |
 
@@ -250,11 +252,13 @@ How it behaves:
   console (single or bulk), lead and contact edits, notes, plan and sale-value edits, rep
   assignments made from the console, erasures — and changes that alter how a lead reads without
   touching it: a rep switched off or back on (every lead of theirs, so `rep.active` reaches the
-  CRM), and a plan renamed, repriced or deleted (every lead on it).
+  CRM), a rep's email changed or a rep deleted (every lead of theirs), and a plan renamed,
+  repriced or deleted (every lead on it).
 - **What is not:** anything *you* write through `/leads/upsert`, and anything the inbound
-  GoHighLevel webhook writes. Those came from the CRM, so they are never echoed back to you. CSV
-  imports and map-territory reshuffles of unworked leads are also not on the feed (use
-  `GET /leads` to backfill them if you need to).
+  GoHighLevel webhook writes. Those came from the CRM, so they are never echoed back to you. Bulk
+  additions of unworked leads — CSV imports and addresses discovered on the map — and map-territory
+  reshuffles of unworked leads are also not on the feed (use `GET /leads?status=new` if you need
+  them). Each appears on the feed as soon as a person works it.
 
 Poll every 30–60 seconds. One request when there is nothing new is cheap.
 
@@ -366,10 +370,14 @@ Contact without `allow_dnc_lift`, re-create an erased address, or appear on your
 - Per lead, the **last state you synced** (status, stage, rep email, value, DNC, note ids) and the
   CRM contact/opportunity ids. This is what makes the sync converge instead of ping-pong.
 
-### First run
+### First run, and every start
 
-1. `GET /changes?after=latest` → save `next_after` as `feed_after`.
-2. `GET /leads?status=working,appointment,quoted,won,dnc` → for each, run *App → CRM* below.
+1. `GET /settings`. Once your agent is the one writing contacts, if `built_in_contact_push` is
+   `true`, switch it off with `PATCH /settings`. Checking at every start matters: reconnecting the
+   app's built-in GoHighLevel connection turns the push back on.
+2. `GET /changes?after=latest` → save `next_after` as `feed_after` (first run only).
+3. `GET /leads?status=working,appointment,quoted,won,dnc` → for each, run *App → CRM* below
+   (first run only).
 
 ### Every 30–60 seconds: App → CRM
 
@@ -406,7 +414,8 @@ that already matches what you last synced. Both halves are needed: GoHighLevel *
 webhooks for changes your agent makes, so the second rule is what stops that echo.
 
 **Conflicts:** if both sides changed the same lead since your last sync, take the newer one
-(`lead.updated_at` vs. the CRM record's last-updated time). Doors move faster than the CRM before
+(`lead.updated_at`, which covers every change on the feed, vs. the CRM record's last-updated
+time). Doors move faster than the CRM before
 a sale; the CRM owns everything after it.
 
 ### Status and stage mapping for AllStar's Sales Pipeline
@@ -434,7 +443,11 @@ Opportunity monetary value = `lead.value`. Assigned user = the CRM user whose em
 `lead.rep.email`; if `lead.rep` is `null` or `lead.rep.active` is `false`, use **No Rep**.
 Notes: copy `lead.notes` with `source: "app"` that you have not copied before.
 
-*CRM → App* (send `status` + `crm_stage`):
+*CRM → App* — always send `crm_stage`. Send `status` **only when the opportunity's stage itself
+changed**, and not when the app's status already falls in that stage's row of the App → CRM table
+above. Several app statuses share one CRM stage, so mapping back on every update would move leads
+backwards — a `working` lead to `contacted`, an `appointment` to `quoted` — when the office only
+changed, say, the assigned user.
 
 | CRM stage | App `status` |
 |---|---|
@@ -465,13 +478,14 @@ The agent feed is unaffected by that switch.
 
 ### The inbound webhook (optional, simpler)
 
-The "Leads from GoHighLevel" webhook URL on the Integrations page still works and now uses the
-same matching (address, then phone/email), so a contact at an existing house no longer becomes a
-second pin. It only adds leads and fills blanks: a new house whose phone or email is already on
-another lead is still added (GoHighLevel never retries a webhook, so there is nobody to ask). As
-**custom data** on the workflow's webhook action it also accepts `rep_email` (used only for a lead
-with no rep yet — it never moves or unassigns a rep) and `crm_stage`. It does **not** change
-status, sales or reps — use this API for that.
+The "Leads from GoHighLevel" webhook URL on the Integrations page still works and now matches by
+address first, so a contact at an existing house no longer becomes a second pin. A contact link is
+only used when the linked lead is at the address sent; otherwise the address decides. It adds
+leads and fills blanks: a new house whose phone or email is already on another lead is still added
+(GoHighLevel never retries a webhook, so there is nobody to ask). As **custom data** on the
+workflow's webhook action it also accepts `rep_email` — which only gives a rep to a lead that has
+none, and never moves or unassigns one — and `crm_stage`, which it sets as sent. It does **not**
+change status or sales — use this API for that.
 
 ---
 
@@ -495,8 +509,9 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
           "crm_stage":"Sale Closed, Waiting for Install"}'
    ```
 
-4. A week later the office moves the opportunity to **Install Delayed**. The agent sends
-   `{"ghl_contact_id":"abc123","status":"won","crm_stage":"Install Delayed"}` → `updated`,
+4. A week later the office moves the opportunity to **Install Delayed**. The stage changed, but
+   the app's lead is already `won`, which is that stage's row, so the agent sends only the label:
+   `{"ghl_opportunity_id":"opp456","crm_stage":"Install Delayed"}` → `updated`,
    `changed: ["crm_stage"]`. Nothing comes back on the feed.
 
 ---

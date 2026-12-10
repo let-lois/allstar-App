@@ -46,7 +46,7 @@ export interface LeadSnapshot {
   /** The sale, once there is one. `cancelled` means it was won and then moved off Won. */
   sale: { status: string; value: number; plan_name: string | null; won_at: number; rep_email: string | null } | null
   tags: string[]
-  /** The ten most recent notes, newest first. `source: "crm"` marks notes your side wrote. */
+  /** The 25 most recent notes, newest first. `source: "crm"` marks notes your side wrote. */
   notes: Array<{ id: string; body: string; created_at: number; author_name: string | null; source: 'app' | 'crm' }>
   ghl: { contact_id: string | null; opportunity_id: string | null }
   updated_at: number
@@ -90,7 +90,11 @@ export async function leadSnapshots(
     const props = await env.DB.prepare(
       `SELECT p.id, p.address1, p.city, p.state, p.zip, p.lat, p.lng, p.status, p.last_outcome,
               p.last_visit_at, p.next_action_at, p.next_action_label, p.crm_stage, p.tags,
-              p.opportunity_value, p.updated_at,
+              p.opportunity_value,
+              -- Not every change touches the lead row (a note, a sale value, a rep or
+              -- plan edit), but each is recorded on the feed: the later of the two is
+              -- when this lead last changed, which is what an agent resolves conflicts by.
+              MAX(COALESCE(p.updated_at, 0), COALESCE(lc.at, 0)) AS updated_at,
               u.name AS rep_name, u.email AS rep_email, u.active AS rep_active,
               pl.id AS plan_id, pl.name AS plan_name, pl.value AS plan_value,
               d.status AS sale_status, d.value AS sale_value, d.plan_name AS sale_plan_name,
@@ -100,6 +104,7 @@ export async function leadSnapshots(
          LEFT JOIN plans pl ON pl.id = p.plan_id
          LEFT JOIN deals d  ON d.id = 'deal_' || p.id AND d.client_id = p.client_id
          LEFT JOIN users du ON du.id = d.rep_id
+         LEFT JOIN lead_changes lc ON lc.client_id = p.client_id AND lc.property_id = p.id
         WHERE p.client_id = ?1 AND p.id IN (${holes})`,
     )
       .bind(clientId, ...chunk)
@@ -122,7 +127,7 @@ export async function leadSnapshots(
            FROM notes n
            LEFT JOIN users u ON u.id = n.author_id
           WHERE n.client_id = ?1 AND n.property_id IN (${holes}) AND n.body != ''
-       ) WHERE rn <= 10
+       ) WHERE rn <= 25
        ORDER BY property_id, created_at DESC`,
     )
       .bind(clientId, ...chunk)

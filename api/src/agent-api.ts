@@ -177,7 +177,7 @@ export async function handleAgentRequest(env: Env, req: Request, route: string, 
       const declared = Number(req.headers.get('content-length') ?? 0)
       if (declared > MAX_BODY_BYTES) return fail(413, 'too_large', `Send at most ${MAX_BODY_BYTES / 1024} KB per request.`)
       const text = await req.text()
-      if (text.length > MAX_BODY_BYTES) return fail(413, 'too_large', `Send at most ${MAX_BODY_BYTES / 1024} KB per request.`)
+      if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return fail(413, 'too_large', `Send at most ${MAX_BODY_BYTES / 1024} KB per request.`)
       let body: unknown
       try {
         body = JSON.parse(text)

@@ -389,6 +389,8 @@ export async function setEmail(
     await a.env.DB.prepare('UPDATE users SET email = ?3 WHERE id = ?1 AND client_id = ?2')
       .bind(g.target.id, a.actor.clientId, email)
       .run()
+    // The CRM matches the assignee by this email: their leads go back out.
+    await recordLeadsWith(a.env, a.actor.clientId, 'assigned_rep_id', g.target.id)
   } catch (err) {
     if (/UNIQUE/i.test(err instanceof Error ? err.message : String(err))) {
       return fail('Someone else on this team already signs in with that email.', 409, 'email_taken')
@@ -823,6 +825,9 @@ export async function deleteOwnAccount(
     targetLabel: row.name,
     detail: { email: row.email, role: row.role, self: true },
   })
+  // Before the delete: it unassigns their leads (ON DELETE SET NULL), and after
+  // it nothing says which leads those were.
+  await recordLeadsWith(env, actor.clientId, 'assigned_rep_id', row.id)
   const done = await env.DB.prepare(LAST_ADMIN_GUARD('DELETE FROM users'))
     .bind(row.id, actor.clientId)
     .run()
@@ -852,6 +857,8 @@ export async function deleteUser(a: Actorable): Promise<{ ok: true } | Failure> 
   // unassigned bucket rather than disappearing with the person who held them.
   // Everything else keyed on the user cascades, which is what the caller was
   // shown the counts for.
+  // Before the delete, while the leads still name them (see deleteOwnAccount).
+  await recordLeadsWith(a.env, a.actor.clientId, 'assigned_rep_id', g.target.id)
   const done = await a.env.DB.prepare(LAST_ADMIN_GUARD('DELETE FROM users'))
     .bind(g.target.id, a.actor.clientId)
     .run()

@@ -394,16 +394,19 @@ async function match(env: Env, clientId: string, input: LeadUpsertInput, source:
     : null
   const here = at ? at.same : null
 
-  // The opportunity is per house; the contact is per person. The webhook keeps
-  // its old rule (the contact link wins): it can only fill blanks, and a
-  // contact's own address in GoHighLevel is the one it sends.
-  const checkAddress = source === 'agent' && here !== null
+  // The opportunity is per house; the contact is per person. A link is taken
+  // when no address was sent, or when the linked lead is at it (a link also
+  // settles a same-street lead the address alone was unsure of).
   for (const [by, linked] of [
     ['ghl_opportunity_id', byOpp],
     ['ghl_contact_id', byContact],
   ] as const) {
     if (!linked) continue
-    if (!checkAddress || here!.includes(linked)) return { kind: 'found', id: linked, by }
+    if (at === null || at.same.includes(linked) || at.unsure.includes(linked)) return { kind: 'found', id: linked, by }
+    // The webhook has nobody to ask: a contact sent with another house's
+    // address is matched by that address instead, which adds the house if it
+    // is new, and never fills one house's blanks with another's.
+    if (source === 'webhook') continue
     if (here!.length > 0) {
       return refuse(
         'conflict',

@@ -53,8 +53,8 @@ export function AgentKeysPanel() {
       <p className="mt-0.5 text-xs leading-relaxed text-ink-mute">
         For your own software — such as an AI assistant that manages your CRM — to read what
         reps do in the field and send CRM updates back. A key acts as you, the admin who made
-        it, and stops working if your account is deactivated. The developer guide is
-        docs/AGENT_API.md.
+        it, and stops working if your account is deactivated. Give your developer or agent the
+        Agent API guide along with the key.
       </p>
 
       {fresh && (
@@ -175,7 +175,8 @@ export function AgentKeysPanel() {
             autoComplete="off"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="What will use it, e.g. Hermes CRM assistant"
+            maxLength={60}
+            placeholder="What will use it, e.g. CRM assistant"
           />
         </div>
         <Button type="submit" size="sm" disabled={busy || !name.trim()}>
@@ -186,7 +187,7 @@ export function AgentKeysPanel() {
       {error && <p className="mt-2 text-xs font-medium text-bad">{error}</p>}
       {revoked.length > 0 && (
         <p className="mt-3 text-xs text-ink-mute">
-          {revoked.length} revoked key{revoked.length === 1 ? '' : 's'} no longer work.
+          {revoked.length === 1 ? '1 revoked key no longer works.' : `${revoked.length} revoked keys no longer work.`}
         </p>
       )}
     </section>

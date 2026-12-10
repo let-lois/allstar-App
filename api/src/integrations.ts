@@ -550,24 +550,17 @@ export async function setGhlSettings(
   if (typeof input.pushContacts !== 'boolean') {
     return { ok: false, status: 400, error: 'pushContacts must be true or false.' }
   }
-  const row = await env.DB.prepare(
-    `SELECT config FROM client_integrations WHERE client_id = ?1 AND provider = ?2`,
+  // One statement that touches only this key: a read-modify-write here could
+  // race the webhook secret or the calendar being saved at the same moment and
+  // put back the old value of whichever lost.
+  const done = await env.DB.prepare(
+    `UPDATE client_integrations
+        SET config = json_set(CASE WHEN json_valid(config) THEN config ELSE '{}' END, '$.pushContacts', json(?3))
+      WHERE client_id = ?1 AND provider = ?2`,
   )
-    .bind(user.clientId, provider)
-    .first<{ config: string }>()
-  if (!row) return { ok: false, status: 404, error: 'No CRM is connected.' }
-  let current: Record<string, unknown> = {}
-  try {
-    current = JSON.parse(row.config ?? '{}') as Record<string, unknown>
-  } catch {
-    current = {}
-  }
-  current.pushContacts = input.pushContacts
-  await env.DB.prepare(
-    `UPDATE client_integrations SET config = ?3 WHERE client_id = ?1 AND provider = ?2`,
-  )
-    .bind(user.clientId, provider, JSON.stringify(current))
+    .bind(user.clientId, provider, input.pushContacts ? 'true' : 'false')
     .run()
+  if (!done.meta.changes) return { ok: false, status: 404, error: 'No CRM is connected.' }
   await record(env, user, {
     action: 'integration.settings_changed',
     targetType: 'integration',
