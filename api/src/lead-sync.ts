@@ -6,6 +6,7 @@ import { addressKey, propertyIdFor } from './import'
 import { linkIds, localIdFor, remoteIdFor } from './integrations'
 import { isLeadStatus, STATUS_WORDS, type LeadStatusCode } from './lead-status'
 import { findStage, readPipeline, stageLabel, stageMove } from './pipeline'
+import { effectiveStage } from './pipeline-rules'
 import { EXTERNAL_NOTE_PREFIX } from './lead-snapshot'
 import type { Env, SessionUser } from './types'
 
@@ -776,7 +777,11 @@ export async function upsertLead(
       if (lead.status === 'dnc' && move.status !== 'dnc' && !input.allow_dnc_lift) {
         warnings.push('dnc_protected: this lead is Do Not Contact; send allow_dnc_lift: true to move it to that stage')
       } else {
-        if (move.stageId !== (lead.stage_id ?? null)) {
+        // Sending the stage a lead already shows changes nothing: the agent
+        // replays its CRM, and a lead in its status's own stage needs no pin.
+        const shown = effectiveStage(cfg, { status: current, stageId: lead.stage_id })
+        const already = move.status === lead.status && shown?.id === move.stageId
+        if (!already && move.stageId !== (lead.stage_id ?? null)) {
           changed.push('stage')
           await write(`UPDATE properties SET stage_id = ?3 WHERE id = ?1 AND client_id = ?2`, leadId, clientId, move.stageId)
           if (move.status === lead.status) {

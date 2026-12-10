@@ -9,7 +9,7 @@ This API is how the Field App and your CRM stay in step without a person re-typi
   a door, a status set in the console, a new rep, a note, a plan or sale value, an erasure), as the
   lead is *now*. You decide what to write to your CRM.
 - **CRM → App.** You **upsert** leads: create a door that started in the CRM, or update one the
-  app already has with the rep, status, stage label, value, notes, Do Not Contact and your CRM ids.
+  app already has with the rep, pipeline stage, status, value, notes, Do Not Contact and your CRM ids.
 
 The app never calls your CRM on your agent's behalf, and your agent never needs a person's login.
 
@@ -24,7 +24,7 @@ Everything below is done by your own team and your agent. There is nothing to re
 | 3. Check the key works | Your agent | `GET /me` |
 | 4. First backfill, then live sync | Your agent | Section 4 |
 | 5. Switch off the app's built-in contact push, once your agent is writing contacts | Your agent (`PATCH /settings`) or an admin (console) | Section 3, `/settings` |
-| 6. Decide your stage mapping | Your office | Section 4 — a suggested starting point is included |
+| 6. Set up your pipeline stages and pair them with GoHighLevel's | Any **admin** | Console: **Settings → Pipeline** (section 4) |
 | 7. Rotate or revoke keys whenever you like | Any admin | Console, same page |
 
 ---
@@ -123,9 +123,22 @@ Content-Type:  application/json
   ],
   "plans": [
     { "id": "plan_…", "name": "Gig 1000", "value": 1200, "active": true }
-  ]
+  ],
+  "stages": [
+    { "id": "stg_…", "name": "Lead Contacted", "behaves_as": "contacted", "hidden": false,
+      "ghl_stage_id": "8f2c…", "ghl_pipeline_id": "a91d…" },
+    { "id": "stg_…", "name": "Install Delayed", "behaves_as": "won", "hidden": false,
+      "ghl_stage_id": "77b0…", "ghl_pipeline_id": "a91d…" },
+    …
+  ],
+  "stage_for_status": { "new": "stg_…", "working": "stg_…", "won": "stg_…", "dnc": null, … }
 }
 ```
+
+`stages` is your company's pipeline, in order, as set up in **Settings → Pipeline**. Each stage
+**behaves as** one app status, and several stages may share one. `stage_for_status` is the stage a
+lead shows when it reaches that status and nobody has put it in another (`null`: no stage).
+Read `/meta` at every start; the office can change the pipeline at any time.
 
 ### The lead object
 
@@ -141,6 +154,10 @@ Every read returns leads in this one shape, and so does every upsert result.
   "next_action_at": null,
   "next_action_label": null,
   "crm_stage": "Sale Closed, Waiting for Install",
+  "stage": {
+    "id": "stg_…", "name": "Sale Closed, Waiting for Install", "behaves_as": "won",
+    "ghl_stage_id": "4c1e…", "ghl_pipeline_id": "a91d…"
+  },
   "dnc": false,
   "address": {
     "address1": "13224 Gaffney Lane", "city": "Round Rock", "state": "TX",
@@ -181,7 +198,8 @@ Every read returns leads in this one shape, and so does every upsert result.
 | `notes` | The 25 most recent. `source: "crm"` marks notes you wrote — don't send those back to the CRM. |
 | `updated_at` | When anything about this lead last changed (including notes, sale value, rep or plan changes). Use it to resolve conflicts. |
 | `ghl` | Your ids, as linked by an earlier upsert (or the built-in sync). |
-| `crm_stage` | Whatever stage label you last sent, kept with the lead. A label only: it never changes how the app treats the lead. |
+| `stage` | The pipeline stage the lead is in (Settings → Pipeline), with the GoHighLevel stage it is paired with. `null` when your company has no stages, or none for this status (for example Do Not Contact). See section 4. |
+| `crm_stage` | Whatever stage label you last sent, kept with the lead. A label only: it never changes how the app treats the lead. Use `ghl_stage_id` on upsert to move a lead. |
 
 ### `GET /team`
 
@@ -294,7 +312,9 @@ order, in `results`; one bad lead does not stop the others.
 | `address1`, `city`, `state`, `zip` | string | Used to match, and to create a lead that is not in the app yet. |
 | `contact_mode` | `"fill"` (default) \| `"replace"` | `fill`: only fill blanks on the app's contact. `replace`: the CRM's name/phone/email win. |
 | `rep_email` | string \| `null` | Assigns the active team member with that email. `null` or `""` unassigns. An email that is not an active member **unassigns** and returns a `rep_not_found` warning — so your "No Rep" user (who is not on the app's team) maps to *unassigned*, as intended. |
-| `status` | one of `/meta` statuses | Moves the lead. `won` opens the sale (credited to the lead's rep, never to the key's admin); leaving `won` cancels it. |
+| `ghl_stage_id` | string | **The way to move a lead from your CRM.** The GoHighLevel stage its opportunity is in. The lead goes to the app stage paired with it; its status changes only if it does not already fit that stage (a `working` lead sent to a stage that `working` leads land on stays `working`), so leads never move backwards. Unpaired id → `stage_not_found` warning, nothing changes. |
+| `stage_id` | string \| `null` | The same, by the app's stage id from `/meta`. `null` takes away a stage someone chose, so the lead shows the stage its status lands on. |
+| `status` | one of `/meta` statuses | Moves the lead's status directly. `won` opens the sale (credited to the lead's rep, never to the key's admin); leaving `won` cancels it. Don't send with a stage: the stage decides the status, and sending both is `invalid`. |
 | `crm_stage` | string \| `null` | Your stage name, kept with the lead and returned in every read. Label only. |
 | `plan` | plan name or id \| `null` | Sets the plan (and, if sold, the sale's plan and price). Case-insensitive name match against active plans; unknown → `plan_not_found` warning. |
 | `value` | number \| `null` | Whole dollars. On a won lead it sets the **sale value** (recorded as "Set from the CRM"); `null` is ignored there, since a sale always has a value. On an open lead it sets the estimate — but an open lead **on a plan** is valued at the plan's price, so you get a `value_from_plan` warning and `lead.value` stays the plan price. |
@@ -367,7 +387,7 @@ Contact without `allow_dnc_lift`, re-create an erased address, or appear on your
 ### State your agent keeps
 
 - `feed_after` — the last `next_after` you fully processed.
-- Per lead, the **last state you synced** (status, stage, rep email, value, DNC, note ids) and the
+- Per lead, the **last state you synced** (stage, status, rep email, value, DNC, note ids) and the
   CRM contact/opportunity ids. This is what makes the sync converge instead of ping-pong.
 
 ### First run, and every start
@@ -375,8 +395,10 @@ Contact without `allow_dnc_lift`, re-create an erased address, or appear on your
 1. `GET /settings`. Once your agent is the one writing contacts, if `built_in_contact_push` is
    `true`, switch it off with `PATCH /settings`. Checking at every start matters: reconnecting the
    app's built-in GoHighLevel connection turns the push back on.
-2. `GET /changes?after=latest` → save `next_after` as `feed_after` (first run only).
-3. `GET /leads?status=working,appointment,quoted,won,dnc` → for each, run *App → CRM* below
+2. `GET /meta` for the pipeline: the stages, their GoHighLevel ids, and `stage_for_status`.
+   Re-read it on every start and whenever you meet a stage id you don't know.
+3. `GET /changes?after=latest` → save `next_after` as `feed_after` (first run only).
+4. `GET /leads?status=working,appointment,quoted,won,dnc` → for each, run *App → CRM* below
    (first run only).
 
 ### Every 30–60 seconds: App → CRM
@@ -388,7 +410,7 @@ for each change:
     lead = change.lead
     find the CRM contact: lead.ghl.contact_id,
         else search the CRM by address, then phone/email
-    compute what the CRM should look like (see the mappings below)
+    compute what the CRM should look like (see "Pipeline stages" below)
     write only the fields that differ from the CRM *and* from your last-synced state
     if you created a contact/opportunity:
         POST /leads/upsert { lead_id, ghl_contact_id, ghl_opportunity_id }
@@ -404,7 +426,7 @@ From a GoHighLevel webhook, or a periodic check of recently updated opportunitie
 if the change matches your stored last-synced state: ignore it  (it is your own write echoing)
 POST /leads/upsert {
   lead_id (if linked) or ghl_contact_id + address/phone/email,
-  status (mapped from the stage), crm_stage, rep_email, value, notes, ghl_opportunity_id
+  ghl_stage_id (if the stage changed), rep_email, value, notes, ghl_opportunity_id
 }
 store the returned lead as the last-synced state
 ```
@@ -418,51 +440,57 @@ webhooks for changes your agent makes, so the second rule is what stops that ech
 time). Doors move faster than the CRM before
 a sale; the CRM owns everything after it.
 
-### Status and stage mapping for AllStar's Sales Pipeline
+### Pipeline stages: set up once in the app, used by both sides
 
-This is a **suggested starting point** built from your Sales Pipeline. It is your office's decision.
-Change it in your agent whenever your process changes; nothing in the app needs to change with it.
-The rows marked *(your call)* are the ones worth deciding before you go live.
+The mapping between your GoHighLevel stages and the app lives in the app, where your office can
+see and change it, not in your agent. An admin opens **Settings → Pipeline**, presses **Load from
+GoHighLevel**, picks the Sales Pipeline, and checks what each stage **behaves as**. Saving puts
+every lead whose stage now reads differently on the feed, so your agent catches up on its own.
 
-**Map on the stage's id, not its name.** "Commission Pending - This Friday 12/11" is renamed every
-week; its id is not. Look the pipeline up once (GoHighLevel: `GET /opportunities/pipelines`) and
-keep an id → row map. Always send the current stage name as `crm_stage`, so the lead carries it.
+A suggested setup for AllStar's Sales Pipeline (your office's call, and easy to change later):
 
-*App → CRM* (create the contact + opportunity when the status first reaches **working** or later):
-
-| App status | CRM stage | Notes |
+| GoHighLevel stage | Behaves as | Why |
 |---|---|---|
-| `new` | — | Don't create anything. Update the contact if it is already linked. |
-| `contacted`, `follow_up`, `working` (Interested) | 2. Lead Contacted | Create contact + opportunity if missing. |
-| `appointment`, `quoted` | 3. Negotiation | |
-| `won` | 4. Sale Closed, Waiting for Install | **Only move forward.** If the opportunity is already at stage 4 or later, leave it — the order sheet or the office got there first. |
-| `lost` | — | Mark the opportunity lost (GoHighLevel opportunity status), don't change the stage. **Not if it is already at stage 4 or later:** a sold customer re-knocked by mistake must not lose the sale in the CRM — leave it and flag it to the office. |
-| `dnc` | — | Turn DND on for the contact. Mark the opportunity lost/abandoned only if it is before stage 4. |
+| 1. Prospect | `new` | |
+| 2. Lead Contacted | `contacted` | Set **Working** and **Follow-up** to land here too, under "Where each status lands". |
+| 3. Negotiation | `quoted` | Set **Appointment** to land here too. |
+| 4. Sale Closed, Waiting for Install | `won` | The first Won stage, so a door marked Sold lands here. |
+| 5–13. Install Delayed … Install Paid and Complete | `won` | The sale stands; the stage just says where the install is. |
+| 14. Chargeback Pending - Deduct Friday | `won` | Your call: the sale still counts until the chargeback lands. |
+| 15. Chargeback | `lost` | Your call: cancels the sale in the app's numbers. |
+| 16. Cancelled Orders | `lost` | Cancels the sale. |
+
+Stage names can change in GoHighLevel ("Commission Pending - This Friday 12/11" is renamed every
+week); the pairing is by **id**, so nothing breaks. Rename the app's stage whenever you like.
+
+*App → CRM.* For each lead on the feed with a `stage` that has a `ghl_stage_id`, the opportunity
+belongs in that GoHighLevel stage. Move it there when it is somewhere else, **except**:
+
+- **Leave it** when the opportunity's current stage is paired with an app stage that behaves as the
+  same status as `lead.stage.behaves_as`, *and* `lead.stage.id` is `stage_for_status[lead.status]`
+  from `/meta`. That lead is only in the stage its status lands on, and the CRM knows more (it is
+  at Install Delayed; the app only knows "sold"). When the office put the lead in a stage by hand,
+  `lead.stage.id` is that stage, and you move the opportunity.
+- **Never move a sold opportunity backwards by accident.** If the opportunity is in a stage that
+  behaves as `won` and `lead.sale` is `null`, leave it and flag it to the office: the order sheet
+  got there first. A sale the app cancelled has `lead.sale.status: "cancelled"`.
+- `lead.status` `lost` or `dnc` with no `stage`: mark the opportunity lost (GoHighLevel's opportunity
+  status) only if it is not in a stage that behaves as `won`; turn DND on for `dnc` either way.
+- `lead.stage` is `null` and the lead is `new`: don't create anything yet. Create the contact and
+  opportunity when the lead first has a stage at or after the one `working` lands on.
 
 Opportunity monetary value = `lead.value`. Assigned user = the CRM user whose email is
 `lead.rep.email`; if `lead.rep` is `null` or `lead.rep.active` is `false`, use **No Rep**.
 Notes: copy `lead.notes` with `source: "app"` that you have not copied before.
 
-*CRM → App* — always send `crm_stage`. Send `status` **only when the opportunity's stage itself
-changed**, and not when the app's status already falls in that stage's row of the App → CRM table
-above. Several app statuses share one CRM stage, so mapping back on every update would move leads
-backwards — a `working` lead to `contacted`, an `appointment` to `quoted` — when the office only
-changed, say, the assigned user.
-
-| CRM stage | App `status` |
-|---|---|
-| 1. Prospect | `new` — only for a lead that is new to the app; don't move an app lead backwards to `new` |
-| 2. Lead Contacted | `contacted` |
-| 3. Negotiation | `quoted` |
-| 4. Sale Closed, Waiting for Install | `won` |
-| 5–13 (Install Delayed … Install Paid and Complete) | `won` — the sale stands; only `crm_stage` changes |
-| 14. Chargeback Pending - Deduct Friday | `won` *(your call)* |
-| 15. Chargeback | `lost` — cancels the sale in the app's numbers *(your call)* |
-| 16. Cancelled Orders | `lost` — cancels the sale |
+*CRM → App.* When an opportunity's stage changes, send its stage id as `ghl_stage_id` (and its
+name as `crm_stage`, if you like). The app works out the status, and never moves a lead backwards:
+a `working` lead sent to "Lead Contacted" stays `working`. Don't send `status` as well.
 
 Assigned user → `rep_email` (the user's email; **No Rep** → `null`). Opportunity value → `value`.
 DND turned on in the CRM → `status: "dnc"`. DND turned off in the CRM does **not** lift Do Not
-Contact in the app unless the office decides it should (`allow_dnc_lift: true`).
+Contact in the app unless the office decides it should (`allow_dnc_lift: true`); the same holds for
+a stage sent for a Do Not Contact lead (`dnc_protected` warning).
 
 ### The built-in sync: switch it off once your agent writes contacts
 
@@ -496,8 +524,9 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
 
 1. Feed: `{ "lead_id": "p_48ed…", "lead": { "status": "won", "ghl": { "contact_id": null }, … } }`
 2. Agent searches GoHighLevel by address, finds the order-sheet contact `abc123` and its
-   opportunity `opp456` already at stage 4. Per the table it does not move the stage. It sets the
-   assigned user from `lead.rep.email` if different, and copies new app notes.
+   opportunity `opp456` already in "Sale Closed". The lead's `stage` is paired with that same
+   GoHighLevel stage, so nothing moves. It sets the assigned user from `lead.rep.email` if
+   different, and copies new app notes.
 3. Agent links them so the next sync is direct:
 
    ```bash
@@ -505,14 +534,13 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
      -H "Authorization: Bearer $KEY" \
      -H 'content-type: application/json' \
      -d '{"lead_id":"p_48ed…","ghl_contact_id":"abc123",
-          "ghl_opportunity_id":"opp456",
-          "crm_stage":"Sale Closed, Waiting for Install"}'
+          "ghl_opportunity_id":"opp456"}'
    ```
 
-4. A week later the office moves the opportunity to **Install Delayed**. The stage changed, but
-   the app's lead is already `won`, which is that stage's row, so the agent sends only the label:
-   `{"ghl_opportunity_id":"opp456","crm_stage":"Install Delayed"}` → `updated`,
-   `changed: ["crm_stage"]`. Nothing comes back on the feed.
+4. A week later the office moves the opportunity to **Install Delayed**. The agent sends
+   `{"ghl_opportunity_id":"opp456","ghl_stage_id":"<Install Delayed's id>"}` → `updated`,
+   `changed: ["stage"]`. The lead stays `won` with its sale, and now shows Install Delayed in the
+   app. Nothing comes back on the feed.
 
 ---
 
@@ -528,4 +556,5 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
 
 - **v1** — first release: keys, change feed, backfill, single-lead read, upsert with address
   matching, rep by email, status/sale, stage label, value, notes, DNC, CRM id links, and the
-  `/settings` endpoint (built-in contact push on/off).
+  `/settings` endpoint (built-in contact push on/off). Pipeline stages: `stages` and
+  `stage_for_status` in `/meta`, `stage` on every lead, and `ghl_stage_id` / `stage_id` on upsert.

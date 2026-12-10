@@ -11,6 +11,7 @@ import type { Env, Mutation, MutationResult, SessionUser } from './types'
 // The statuses a person may set by hand; the same list the office's bulk change allows.
 import { SETTABLE_STATUSES, STATUS_WORDS, type LeadStatusCode } from './lead-status'
 import { canSetStage, findStage, readPipeline, stageLabel, stageMove } from './pipeline'
+import { effectiveStage } from './pipeline-rules'
 import { recordLeadChanges } from './lead-changes'
 
 /**
@@ -796,7 +797,11 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
       if (!before) throw new Error('property not found in this account')
       const current = (SETTABLE_STATUSES.has(before.status) ? before.status : 'new') as LeadStatusCode
       const move = stageMove(cfg, current, stage ?? null)
-      if (move.stageId === (before.stage_id ?? null) && move.status === before.status) return
+      if (move.status === before.status) {
+        if (move.stageId === (before.stage_id ?? null)) return
+        // The stage it already shows: nothing to record.
+        if (move.stageId && effectiveStage(cfg, { status: current, stageId: before.stage_id })?.id === move.stageId) return
+      }
       const at = Date.now()
       await env.DB.prepare(
         'UPDATE properties SET stage_id = ?2, status = ?3, updated_at = ?4 WHERE id = ?1 AND client_id = ?5',
