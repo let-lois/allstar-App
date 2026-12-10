@@ -115,6 +115,7 @@
     "verify:geo-parity": "node --import ./scripts/lib/ts-imports.mjs scripts/verify-geo-parity.mjs",
     "verify:day-parity": "node --import ./scripts/lib/ts-imports.mjs scripts/verify-day-parity.mjs",
     "verify:outcome-parity": "node --import ./scripts/lib/ts-imports.mjs scripts/verify-outcome-parity.mjs",
+    "verify:pipeline-parity": "node --import ./scripts/lib/ts-imports.mjs scripts/verify-pipeline-parity.mjs",
     "verify:persistence": "node scripts/verify-persistence.mjs",
     "verify:pin-precision": "node scripts/verify-pin-precision.mjs",
     "verify:pin-noanswer": "node scripts/verify-pin-noanswer.mjs",

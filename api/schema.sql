@@ -198,6 +198,9 @@ CREATE TABLE IF NOT EXISTS properties (
   -- The deal's stage in the company's CRM, as a label ("Install Delayed").
   -- Written by the agent API; read-only in the app, never drives behaviour.
   crm_stage          TEXT,
+  -- The company pipeline stage someone chose for this lead (migration 031).
+  -- The stage a lead shows is derived from this and its status: see pipeline.ts.
+  stage_id           TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL,
   updated_at         INTEGER NOT NULL
 );
 -- The rep's bootstrap query is "my properties" — this is the index it rides.
@@ -812,3 +815,29 @@ CREATE TABLE IF NOT EXISTS lead_changes (
   UNIQUE (client_id, property_id)
 );
 CREATE INDEX IF NOT EXISTS lead_changes_feed ON lead_changes(client_id, seq);
+
+-- A company's own pipeline stages (migration 031). Each one behaves as one of
+-- the nine built-in statuses, which stay what the map, sales and reports use.
+CREATE TABLE IF NOT EXISTS pipeline_stages (
+  id              TEXT PRIMARY KEY,
+  client_id       TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  behaves_as      TEXT NOT NULL,
+  position        INTEGER NOT NULL DEFAULT 0,
+  hidden          INTEGER NOT NULL DEFAULT 0,
+  ghl_stage_id    TEXT,
+  ghl_pipeline_id TEXT,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pipeline_stages_by_client ON pipeline_stages(client_id, position);
+CREATE UNIQUE INDEX IF NOT EXISTS pipeline_stages_ghl
+  ON pipeline_stages(client_id, ghl_stage_id) WHERE ghl_stage_id IS NOT NULL;
+-- Which stage a lead lands on when it reaches a status in the app. Overrides
+-- only: a status with no row lands on the first visible stage behaving as it.
+CREATE TABLE IF NOT EXISTS pipeline_status_stages (
+  client_id  TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  status     TEXT NOT NULL,
+  stage_id   TEXT NOT NULL REFERENCES pipeline_stages(id) ON DELETE CASCADE,
+  PRIMARY KEY (client_id, status)
+);
