@@ -27,6 +27,8 @@ Everything below is done by your own team and your agent. There is nothing to re
 | 6. Set up your pipeline stages and pair them with GoHighLevel's | Any **admin** | Console: **Settings → Pipeline** (section 4) |
 | 7. Rotate or revoke keys whenever you like | Any admin | Console, same page |
 
+Not running an agent, or not sure yet? Section 7 covers what GoHighLevel needs either way.
+
 ---
 
 ## 1. Getting a key
@@ -558,6 +560,89 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
   used.
 - Try the sync on a handful of leads before switching off the built-in contact push.
 
+## 7. GoHighLevel setup: who does the syncing
+
+There are two ways to run the sync. Pick one, so that only one thing is writing contacts.
+
+### Option A: your agent syncs both directions (recommended)
+
+The agent reads the app's change feed, writes to GoHighLevel with its own access, and sends
+GoHighLevel's changes back with `/leads/upsert` (section 4). This is the only option that moves
+**opportunities and pipeline stages** both ways.
+
+**In the app**
+
+- An admin makes a key (Settings → Integrations → Agent API keys).
+- The agent switches off the built-in contact push (`PATCH /settings`).
+- Keep the app's own GoHighLevel connection only for **Load from GoHighLevel** on Settings →
+  Pipeline. That token then needs only *View Opportunities* and *View Locations*. The "Leads from
+  GoHighLevel" webhook is not needed.
+
+**In GoHighLevel, for the agent's own token**
+
+| The agent needs to | Permission |
+|---|---|
+| Find, create and update contacts, tags, DND and notes | View + Edit Contacts |
+| Create opportunities, move stages, set value and assigned user | View + Edit Opportunities |
+| Match `lead.rep.email` to a GoHighLevel user | View Users |
+| Check it is connected to the right sub-account | View Locations |
+
+**Hearing about changes in GoHighLevel.** The agent needs one of these:
+
+- a workflow per change (trigger *Opportunity Stage Changed*, *Opportunity Changed* or *Contact
+  Changed*, action *Webhook*) pointed at the agent's own URL, or
+- a check of recently updated opportunities every few minutes.
+
+There is nothing for us to set up for this option.
+
+### Option B: no agent, so the app's built-in sync does the work
+
+**What it does**
+
+- **App → GoHighLevel.** Creates or updates the contact for each lead, tags it `allstar-<status>`
+  (for example `allstar-already_fiber`), turns on DND for Do Not Contact, and books appointments
+  into one calendar if a calendar is set.
+- **GoHighLevel → App.** A workflow webhook turns new contacts into leads. It fills in blanks, gives
+  a rep only to a lead that has none, and sets the stage label.
+
+**What it does not do**
+
+- It does not create or move **opportunities**.
+- It does not change a lead's **status or sale** from GoHighLevel.
+
+So this option is not a full two-way pipeline sync.
+
+**GoHighLevel setup, done by your GoHighLevel admin**
+
+1. **Private Integration permissions.** Go to Settings → Private Integrations → ⋯ → Edit. You can
+   change permissions without generating a new token, and the current token keeps working.
+
+   | What the app does | GoHighLevel call | Permission |
+   |---|---|---|
+   | Check the connection | `GET /locations/{id}` | View Locations |
+   | Push contacts, tags and DND | `POST /contacts/upsert` | View + Edit Contacts |
+   | Book appointments (only if a calendar is set) | `POST /calendars/events/appointments` | Edit Calendar Events |
+   | Load from GoHighLevel (Settings → Pipeline) | `GET /opportunities/pipelines` | View Opportunities |
+
+   The labels on GoHighLevel's screen may be worded a little differently. The scope names behind
+   them are `locations.readonly`, `contacts.write`, `calendars/events.write` and
+   `opportunities.readonly`.
+2. **A workflow for GoHighLevel → App.**
+   - Under Automation → Workflows, create a workflow with the trigger *Contact Created*.
+   - Add the action *Webhook*, POST to the **Leads from GoHighLevel** URL shown on the app's
+     Integrations page.
+   - Under custom data, add `rep_email` (the assigned user's email) and `crm_stage` (the
+     opportunity's stage name).
+   - Publish it.
+3. **In the app.** On Integrations → GoHighLevel, the connection shows Active and **Send contacts
+   with the built-in sync** is ticked.
+
+**Full two-way sync without an agent** means opportunities and stages moving in both directions
+and GoHighLevel changing a lead's status. That has not been built. Ask us if you want it. It would
+also need *Edit Opportunities* on the Private Integration.
+
+---
+
 ## Changelog
 
 - **v1** — first release: keys, change feed, backfill, single-lead read, upsert with address
@@ -565,4 +650,4 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
   `/settings` endpoint (built-in contact push on/off). Pipeline stages: `stages` and
   `stage_for_status` in `/meta`, `stage` on every lead, and `ghl_stage_id` / `stage_id` on upsert.
   New status and outcome `already_fiber` (the house already has fiber; closed for knocking, never a
-  sale, not Lost).
+  sale, not Lost). Section 7: GoHighLevel setup with and without an agent.
