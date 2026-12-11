@@ -394,6 +394,33 @@ try {
     const other = await call('/api/pipeline', { method: 'PUT', body: JSON.stringify({ stages: [], stageForStatus: {} }) }, session)
     ok(other.status === 200 && (await agent(key, `leads/${L.won}`)).json?.lead?.stage === null, 'clearing the pipeline leaves leads with just their status')
   }
+
+  /* ===== 8. Already Fiber: its own outcome and status ===================== */
+  {
+    const house = `p_fiber_${stamp}`
+    await query(`INSERT INTO properties (id, client_id, address1, city, state, zip, lat, lng, status, score, assigned_rep_id, updated_at)
+                 VALUES ('${house}','${q(clientId)}','1 Fiber Way','Crescent City','CA','95531',41.75,-124.2,'new',50,'${rep.id}',${stamp})`)
+    const meta = await agent(key, 'meta')
+    ok(meta.json?.statuses?.some((st) => st.code === 'already_fiber' && st.label === 'Already Fiber'), '/meta lists the Already Fiber status')
+    ok(meta.json?.outcomes?.some((o) => o.code === 'already_fiber' && o.sets_status === 'already_fiber'), 'and the outcome that sets it')
+
+    const before = (await agent(key, 'changes?after=latest')).json?.next_after
+    ok(await sync(rep.token, 'visit.complete', { id: `v_fiber_${stamp}`, propertyId: house, outcome: 'already_fiber', endedAt: Date.now() }) === 'applied', 'a rep marks a door Already Fiber')
+    const lead = (await agent(key, `leads/${house}`)).json?.lead
+    ok(lead?.status === 'already_fiber' && lead?.last_outcome === 'already_fiber', 'the lead is Already Fiber, not Lost', `${lead?.status}/${lead?.last_outcome}`)
+    ok(lead?.sale === null && lead?.dnc === false, 'with no sale, and still contactable')
+    const feed = await agent(key, `changes?after=${before}`)
+    ok(feed.json?.changes?.some((c) => c.lead_id === house), 'it goes on the feed for the CRM')
+    const repBoot = await (await call('/api/bootstrap', {}, rep.token)).json()
+    ok(repBoot.properties?.find((p) => p.id === house)?.status === 'already_fiber', 'the next rep\'s phone has it as Already Fiber')
+
+    ok(await sync(rep.token, 'visit.complete', { id: `v_fiber2_${stamp}`, propertyId: house, outcome: 'interested', endedAt: Date.now() + 1000 }) === 'applied', 'months later a rep knocks again')
+    ok((await agent(key, `leads/${house}`)).json?.lead?.status === 'working', 'and it is a live lead again')
+    ok(await sync(manager.token, 'property.status', { id: house, status: 'already_fiber' }) === 'applied', 'the office can set it by hand too')
+
+    const settings = await call('/api/settings', { method: 'POST', body: JSON.stringify({ settings: { outcomes: [{ code: 'already_fiber', label: 'Has Fiber', order: 0 }] } }) }, session)
+    ok(settings.ok, 'an admin can rename and reorder the new outcome', settings.status)
+  }
 } finally {
   await stop().catch(() => {})
   mock.close()

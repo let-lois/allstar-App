@@ -139,7 +139,11 @@ export default function AdminLeads() {
   // search box stays the manager's the moment they type in it.
   const [params] = useSearchParams()
   const [query, setQuery] = useState(() => params.get('q') ?? '')
-  const [status, setStatus] = useState<LeadStatus | 'all'>('all')
+  // Seeded from ?status= so Reports can open, say, every Already Fiber house in a territory.
+  const [status, setStatus] = useState<LeadStatus | 'all'>(() => {
+    const s = params.get('status')
+    return s && s in STATUS_LABEL ? (s as LeadStatus) : 'all'
+  })
   const [repFilter, setRepFilter] = useState<string>('all')
   // 'all', 'none' (in no territory) or a territory id. Seeded from ?territory=
   // so the Territories page can open its own leads here as a list.
@@ -990,7 +994,7 @@ export default function AdminLeads() {
             aria-label="Set status"
           >
             <option value="">Set status…</option>
-            {[...PIPELINE_STAGES, 'lost' as LeadStatus, 'dnc' as LeadStatus].map((st) => (
+            {[...PIPELINE_STAGES, 'lost' as LeadStatus, 'already_fiber' as LeadStatus, 'dnc' as LeadStatus].map((st) => (
               <option key={st} value={st}>
                 {STATUS_LABEL[st]}
               </option>

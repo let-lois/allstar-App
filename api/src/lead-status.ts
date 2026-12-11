@@ -16,6 +16,7 @@ export const LEAD_STATUSES = [
   'won',
   'lost',
   'dnc',
+  'already_fiber',
 ] as const
 
 export type LeadStatusCode = (typeof LEAD_STATUSES)[number]
@@ -33,6 +34,7 @@ export const STATUS_WORDS: Record<string, string> = {
   won: 'Won',
   lost: 'Lost',
   dnc: 'Do Not Contact',
+  already_fiber: 'Already Fiber',
 }
 
 export const isLeadStatus = (s: unknown): s is LeadStatusCode =>

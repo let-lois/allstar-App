@@ -1,6 +1,7 @@
 import type { GlyphName } from '../../lib/glyphs'
 import {
   IconBan,
+  IconFiber,
   IconCalendar,
   IconCheck,
   IconClose,
@@ -47,6 +48,7 @@ const MAP: Record<GlyphName, () => React.JSX.Element> = {
   close: IconClose,
   check: IconCheck,
   ban: IconBan,
+  fiber: IconFiber,
 }
 
 export function Glyph({ name, className = '' }: { name: GlyphName; className?: string }) {

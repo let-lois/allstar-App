@@ -114,7 +114,8 @@ Content-Type:  application/json
     { "code": "quoted",      "label": "Quoted" },
     { "code": "won",         "label": "Won" },
     { "code": "lost",        "label": "Lost" },
-    { "code": "dnc",         "label": "Do Not Contact" }
+    { "code": "dnc",         "label": "Do Not Contact" },
+    { "code": "already_fiber", "label": "Already Fiber" }
   ],
   "outcomes": [
     { "code": "interested", "sets_status": "working" },
@@ -477,6 +478,10 @@ belongs in that GoHighLevel stage. Move it there when it is somewhere else, **ex
   got there first. A sale the app cancelled has `lead.sale.status: "cancelled"`.
 - `lead.status` `lost` or `dnc` with no `stage`: mark the opportunity lost (GoHighLevel's opportunity
   status) only if it is not in a stage that behaves as `won`; turn DND on for `dnc` either way.
+- `lead.status` `already_fiber` (a rep found the house already has fiber from someone else): not
+  a no and not a sale. Don't create anything for it; if the contact already exists, tag it (for
+  example "already-fiber") so a future campaign can find it when the other provider's promotion
+  ends. A later visit or the office can move it to any other status.
 - `lead.stage` is `null` and the lead is `new`: don't create anything yet. Create the contact and
   opportunity when the lead first has a stage at or after the one `working` lands on.
 
@@ -559,3 +564,5 @@ contact and a "Sale Closed" opportunity in GoHighLevel.
   matching, rep by email, status/sale, stage label, value, notes, DNC, CRM id links, and the
   `/settings` endpoint (built-in contact push on/off). Pipeline stages: `stages` and
   `stage_for_status` in `/meta`, `stage` on every lead, and `ghl_stage_id` / `stage_id` on upsert.
+  New status and outcome `already_fiber` (the house already has fiber; closed for knocking, never a
+  sale, not Lost).

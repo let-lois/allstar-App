@@ -70,6 +70,8 @@ export type OutcomeCode =
   | 'not_interested'
   | 'sold'
   | 'do_not_contact'
+  /** The house already has fiber: a skip for now, not a no. */
+  | 'already_fiber'
 
 export interface OutcomeDef {
   code: OutcomeCode
@@ -108,6 +110,15 @@ export type LeadStatus =
   | 'won'
   | 'lost'
   | 'dnc'
+  /**
+   * The house already has fiber from someone else.
+   *
+   * Its own status, not Lost: nobody said no, and the house may be worth a
+   * knock when the other provider's promotion ends. Closed for knocking (off
+   * the to-knock list, its own pin so the next rep skips it), never a sale,
+   * and set back to anything else by a later visit or an edit.
+   */
+  | 'already_fiber'
 
 export interface Contact {
   id: string

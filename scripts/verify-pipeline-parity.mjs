@@ -33,7 +33,7 @@ const cfg = {
   stageForStatus: { follow_up: 's2', working: 's2', appointment: 's3' },
 }
 
-const statuses = ['new', 'contacted', 'follow_up', 'working', 'appointment', 'quoted', 'won', 'lost', 'dnc']
+const statuses = ['new', 'contacted', 'follow_up', 'working', 'appointment', 'quoted', 'won', 'lost', 'dnc', 'already_fiber']
 const stageIds = [undefined, null, 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 'gone']
 
 /* --- the two copies agree on every combination ------------------------------ */
@@ -56,7 +56,7 @@ for (const c of [cfg, app.EMPTY_PIPELINE, { stages: cfg.stages, stageForStatus: 
     }
   }
 }
-for (const [name, i] of [['Prospect', 0], ['Chargeback', 9], ['Install Scheduled', 5], ['Negotiation', 2], ['Whatever', 3]]) {
+for (const [name, i] of [['Prospect', 0], ['Chargeback', 9], ['Install Scheduled', 5], ['Negotiation', 2], ['Whatever', 3], ['Already Fiber', 4]]) {
   if (app.guessBehavesAs(name, i) !== worker.guessBehavesAs(name, i)) ok(false, `guess for ${name}`)
 }
 ok(fails.length === 0, 'the phone and the Worker agree on every stage, status and default', `${compared} combinations`)
@@ -82,6 +82,7 @@ ok(app.statusForStage(cfg, byId('s8'), 'won') === 'lost', 'Cancelled Orders make
 ok(app.guessBehavesAs('Cancelled Orders', 15) === 'lost', 'a guess reads "Cancelled Orders" as Lost, not as an order')
 ok(app.guessBehavesAs('Install Paid and Complete', 12) === 'won', 'and an install stage as Won')
 ok(app.guessBehavesAs('Prospect', 0) === 'new', 'and the first stage as New')
+ok(app.guessBehavesAs('Already Has Fiber', 9) === 'already_fiber', 'and "Already Has Fiber" as Already Fiber')
 
 if (fails.length) {
   console.log(`\n${fails.length} failed`)

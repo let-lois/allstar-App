@@ -16,7 +16,7 @@ import type { Env, SessionUser } from './types'
 /**
  * A company's own pipeline: the stages its leads move through.
  *
- * The app has nine statuses, and everything that counts (sales, reports, the
+ * The app has ten statuses, and everything that counts (sales, reports, the
  * map's colours, the visit outcomes) is built on them. A company's CRM has
  * whatever stages it chose: AllStar's has sixteen, five of which mean "sold"
  * at different points of the install. So a stage is a name the company picks

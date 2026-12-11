@@ -38,6 +38,7 @@ const SETTABLE = new Set([
   'won',
   'lost',
   'dnc',
+  'already_fiber',
 ])
 
 export interface StatusResult {

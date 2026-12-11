@@ -102,6 +102,7 @@ export function statusForStage(cfg: PipelineConfig, stage: PipelineStage, curren
 export function guessBehavesAs(name: string, index: number): LeadStatus {
   const n = name.toLowerCase()
   if (/do not (contact|call)|\bdnc\b|\bdnd\b/.test(n)) return 'dnc'
+  if (/already (has )?fiber|has fiber|other provider|competitor/.test(n)) return 'already_fiber'
   if (/cancel|chargeback|lost|dead|refund|declin|not interested/.test(n)) return 'lost'
   if (/sale|sold|closed|won|install|paid|complete|commission|activated|order/.test(n)) return 'won'
   if (/negotiat|quote|proposal|estimate|pricing/.test(n)) return 'quoted'

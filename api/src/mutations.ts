@@ -41,6 +41,8 @@ export const OUTCOME_TO_STATUS: Record<string, string | undefined> = {
   not_interested: 'lost',
   sold: 'won',
   do_not_contact: 'dnc',
+  // Its own status: off the to-knock list, its own pin, never a sale and never Lost.
+  already_fiber: 'already_fiber',
 }
 
 // The outcomes that count as a real conversation live inline in the aggregate

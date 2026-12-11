@@ -111,6 +111,7 @@ export const TALLY_ORDER: Property['status'][] = [
   'quoted',
   'won',
   'lost',
+  'already_fiber',
   'dnc',
 ]
 

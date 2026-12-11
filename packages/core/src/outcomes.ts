@@ -25,6 +25,7 @@ export const OUTCOMES: OutcomeDef[] = [
   { code: 'not_interested', label: 'Not Interested', tone: 'notinterested', icon: 'close' },
   { code: 'sold', label: 'Sold', tone: 'sold', icon: 'check', terminal: true },
   { code: 'do_not_contact', label: 'Do Not Contact', tone: 'dnc', icon: 'ban', terminal: true },
+  { code: 'already_fiber', label: 'Already Fiber', tone: 'fiber', icon: 'fiber', terminal: true },
 ]
 
 export const outcomeByCode = (code?: OutcomeCode): OutcomeDef | undefined =>
@@ -44,6 +45,7 @@ export const OUTCOME_TO_STATUS: Record<OutcomeCode, LeadStatus | undefined> = {
   not_interested: 'lost',
   sold: 'won',
   do_not_contact: 'dnc',
+  already_fiber: 'already_fiber',
 }
 
 /**
@@ -65,7 +67,7 @@ export const OUTCOME_TO_STATUS: Record<OutcomeCode, LeadStatus | undefined> = {
  * *outcomes* that end a conversation at the door. This is about where a lead
  * stands afterwards, and `lost` has no terminal outcome of its own.
  */
-export const CLOSED_STATUSES: readonly LeadStatus[] = ['won', 'lost', 'dnc']
+export const CLOSED_STATUSES: readonly LeadStatus[] = ['won', 'lost', 'dnc', 'already_fiber']
 
 /** Is there still work to do on this lead? */
 export const isOpenStatus = (status: LeadStatus): boolean => !CLOSED_STATUSES.includes(status)
@@ -80,6 +82,7 @@ export const STATUS_LABEL: Record<LeadStatus, string> = {
   won: 'Won',
   lost: 'Lost',
   dnc: 'Do Not Contact',
+  already_fiber: 'Already Fiber',
 }
 
 /**
@@ -103,6 +106,8 @@ export const STATUS_COLOR: Record<LeadStatus, string> = {
   won: '#4ADE80',
   lost: '#64748B',
   dnc: '#F87171',
+  // Pink: a hue nothing else on the map uses, so a built-out street reads at a glance.
+  already_fiber: '#F472B6',
 }
 
 /*
@@ -130,6 +135,7 @@ export const STATUS_TONE: Record<LeadStatus, { fg: string; bg: string }> = {
   won: { fg: '#4ADE80', bg: '#0F2C1B' },
   lost: { fg: '#9AA5B4', bg: '#1D222B' },
   dnc: { fg: '#F87171', bg: '#3A1717' },
+  already_fiber: { fg: '#F9A8D4', bg: '#3A1530' },
 }
 
 export const PIPELINE_STAGES: LeadStatus[] = [

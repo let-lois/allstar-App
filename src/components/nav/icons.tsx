@@ -386,6 +386,16 @@ export const IconBan = () => (
   </svg>
 )
 
+/** Already has fiber: a connection's signal arcs. */
+export const IconFiber = () => (
+  <svg {...base}>
+    <path d="M4 9.5a11.5 11.5 0 0 1 16 0" />
+    <path d="M7 13a7 7 0 0 1 10 0" />
+    <path d="M10 16.4a2.8 2.8 0 0 1 4 0" />
+    <circle cx="12" cy="19.2" r="0.9" />
+  </svg>
+)
+
 /** Help: a question mark in a circle, the mark people already read as "help". */
 export const IconHelp = () => (
   <svg {...base}>

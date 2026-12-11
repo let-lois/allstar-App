@@ -148,6 +148,7 @@ const OUTCOME_CODES = [
   'not_interested',
   'sold',
   'do_not_contact',
+  'already_fiber',
 ]
 const PHOTO_CATEGORY_KEYS = [
   'property',

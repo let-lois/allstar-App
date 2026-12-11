@@ -32,6 +32,7 @@ const TONE_BG: Record<string, string> = {
   notinterested: 'bg-surface-field text-ink-soft border-line',
   sold: 'bg-good-bg text-good border-good/25',
   dnc: 'bg-bad-bg text-bad border-bad/25',
+  fiber: 'bg-[#3A1530] text-[#F9A8D4] border-[#F9A8D4]/25',
 }
 
 const TONE_ON: Record<string, string> = {
@@ -43,6 +44,7 @@ const TONE_ON: Record<string, string> = {
   notinterested: 'bg-ink-mute text-surface-sunk border-ink-mute',
   sold: 'bg-good text-surface-sunk border-good',
   dnc: 'bg-bad text-surface-sunk border-bad',
+  fiber: 'bg-[#F472B6] text-surface-sunk border-[#F472B6]',
 }
 
 /**

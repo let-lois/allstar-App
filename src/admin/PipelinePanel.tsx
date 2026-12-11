@@ -26,7 +26,7 @@ const input = 'focusable min-h-[44px] rounded-lg border border-line bg-surface p
  * Settings → Pipeline: the company's own stages.
  *
  * A company names its stages the way its CRM does, and says which of the
- * app's nine statuses each one behaves as: that is what keeps sales, reports
+ * app's statuses each one behaves as: that is what keeps sales, reports
  * and the map working whatever the stages are called. Several stages may
  * behave as one status ("Sale Closed", "Install Delayed" and "Install Paid"
  * are all Won). The second list says which stage a lead lands on when it
