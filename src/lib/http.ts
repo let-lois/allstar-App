@@ -1,4 +1,5 @@
 import type { BadgeInfo, BadgeStatus, LeadStatus, OnboardingStatus, OnboardingStep, Plan, Role } from '../types'
+import type { PipelineConfig } from '@allstar/core/pipeline'
 
 /**
  * The API client.
@@ -1294,6 +1295,8 @@ export interface BootstrapDTO {
    * reading of its absence.
    */
   plans?: Plan[]
+  /** The company's pipeline stages. Absent from a Worker that predates them. */
+  pipeline?: PipelineConfig
   serverTime: number
 }
 
@@ -1323,6 +1326,19 @@ export function apiUpdatePlan(token: string, id: string, patch: Partial<Pick<Pla
 
 export function apiDeletePlan(token: string, id: string) {
   return request<{ id: string; name: string; leads: number; sales: number }>(`/api/plans/${encodeURIComponent(id)}`, { method: 'DELETE', token })
+}
+
+/** The company's pipeline stages, replaced whole. Admins only. */
+export function apiSavePipeline(token: string, pipeline: PipelineConfig) {
+  return request<{ pipeline: PipelineConfig; leadsAffected: number }>('/api/pipeline', { method: 'PUT', body: pipeline, token })
+}
+
+/** The pipelines in the company's GoHighLevel, to fill the stage editor from. Nothing is saved. */
+export function apiGhlPipelines(token: string) {
+  return request<{ pipelines: Array<{ id: string; name: string; stages: Array<{ id: string; name: string }> }> }>(
+    '/api/pipeline/ghl',
+    { token },
+  )
 }
 
 export function apiSaveSettings(token: string, settings: unknown) {
@@ -1470,6 +1486,50 @@ export function apiGhlWebhook(token: string, rotate = false) {
     method: 'POST',
     token,
     body: { rotate },
+  })
+}
+
+/**
+ * Turn the built-in contact push on or off. Off once the company's own agent
+ * writes their CRM through the agent API, so there is one writer, not two.
+ */
+export function apiSetGhlSettings(token: string, input: { pushContacts: boolean }) {
+  return request<{ pushContacts: boolean }>('/api/integrations/ghl/settings', {
+    method: 'PUT',
+    token,
+    body: input,
+  })
+}
+
+/** A key for the agent API, as the console sees it: a hint, never the key. */
+export interface AgentKeyDTO {
+  id: string
+  name: string
+  hint: string
+  createdAt: number
+  createdBy: string | null
+  lastUsedAt: number | null
+  revokedAt: number | null
+}
+
+export function apiAgentKeys(token: string) {
+  return request<{ keys: AgentKeyDTO[] }>('/api/integrations/agent-keys', { token })
+}
+
+/** The plaintext `key` is in this response and nowhere else, ever. */
+export function apiCreateAgentKey(token: string, name: string) {
+  return request<{ key: string; apiKey: AgentKeyDTO }>('/api/integrations/agent-keys', {
+    method: 'POST',
+    token,
+    body: { name },
+  })
+}
+
+export function apiRevokeAgentKey(token: string, id: string) {
+  return request<{ ok: true }>(`/api/integrations/agent-keys/${encodeURIComponent(id)}/revoke`, {
+    method: 'POST',
+    token,
+    body: {},
   })
 }
 

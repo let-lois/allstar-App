@@ -195,6 +195,12 @@ CREATE TABLE IF NOT EXISTS properties (
   -- The plan this lead is being sold (migration 028). What an open lead is
   -- worth in the pipeline, and the plan its sale takes when it is won.
   plan_id            TEXT REFERENCES plans(id) ON DELETE SET NULL,
+  -- The deal's stage in the company's CRM, as a label ("Install Delayed").
+  -- Written by the agent API; read-only in the app, never drives behaviour.
+  crm_stage          TEXT,
+  -- The company pipeline stage someone chose for this lead (migration 031).
+  -- The stage a lead shows is derived from this and its status: see pipeline.ts.
+  stage_id           TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL,
   updated_at         INTEGER NOT NULL
 );
 -- The rep's bootstrap query is "my properties" — this is the index it rides.
@@ -767,3 +773,73 @@ CREATE INDEX IF NOT EXISTS integration_outbox_due
   ON integration_outbox(status, next_attempt_at);
 CREATE UNIQUE INDEX IF NOT EXISTS integration_outbox_dedupe
   ON integration_outbox(client_id, provider, dedupe_key) WHERE dedupe_key IS NOT NULL AND status = 'pending';
+
+-- The agent API (api/src/agent-api.ts): a company's own software — for AllStar,
+-- the AI assistant that runs their GoHighLevel — reading lead changes and
+-- writing CRM updates back.
+--
+-- `api_keys` holds only a SHA-256 of each key. The key itself is shown once, at
+-- creation, and never again; the hint is its last four characters. Writes made
+-- with a key are attributed to the admin who created it, so a key stops working
+-- the moment that person is deactivated or loses the admin role. The window
+-- columns are a per-key, per-minute request counter.
+CREATE TABLE IF NOT EXISTS api_keys (
+  id           TEXT PRIMARY KEY,
+  client_id    TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL,
+  key_hash     TEXT NOT NULL UNIQUE,
+  key_hint     TEXT NOT NULL,
+  created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  revoked_at   INTEGER,
+  revoked_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+  window_start INTEGER NOT NULL DEFAULT 0,
+  window_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS api_keys_by_client ON api_keys(client_id);
+
+-- `lead_changes` is the feed the agent polls: one row per lead, replaced on
+-- every change a *person* makes in the app, so its AUTOINCREMENT `seq` is the
+-- order changes were committed in. A timestamp cursor would miss a slow request
+-- that committed after a faster, later one; a sequence assigned at write time
+-- cannot. Changes the agent or the inbound webhook make are not recorded, which
+-- is what stops a change echoing back and forth between the two systems. No
+-- foreign key to `properties`, on purpose: an erased lead keeps its row so the
+-- agent learns it is gone.
+CREATE TABLE IF NOT EXISTS lead_changes (
+  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id    TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  property_id  TEXT NOT NULL,
+  at           INTEGER NOT NULL,
+  UNIQUE (client_id, property_id)
+);
+CREATE INDEX IF NOT EXISTS lead_changes_feed ON lead_changes(client_id, seq);
+
+-- A company's own pipeline stages (migration 031). Each one behaves as one of
+-- the nine built-in statuses, which stay what the map, sales and reports use.
+CREATE TABLE IF NOT EXISTS pipeline_stages (
+  id              TEXT PRIMARY KEY,
+  client_id       TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  behaves_as      TEXT NOT NULL,
+  position        INTEGER NOT NULL DEFAULT 0,
+  hidden          INTEGER NOT NULL DEFAULT 0,
+  ghl_stage_id    TEXT,
+  ghl_pipeline_id TEXT,
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pipeline_stages_by_client ON pipeline_stages(client_id, position);
+-- Deleting a stage finds the leads that point at it through this, not a scan of every lead.
+CREATE INDEX IF NOT EXISTS properties_by_stage ON properties(stage_id) WHERE stage_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS pipeline_stages_ghl
+  ON pipeline_stages(client_id, ghl_stage_id) WHERE ghl_stage_id IS NOT NULL;
+-- Which stage a lead lands on when it reaches a status in the app. Overrides
+-- only: a status with no row lands on the first visible stage behaving as it.
+CREATE TABLE IF NOT EXISTS pipeline_status_stages (
+  client_id  TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  status     TEXT NOT NULL,
+  stage_id   TEXT NOT NULL REFERENCES pipeline_stages(id) ON DELETE CASCADE,
+  PRIMARY KEY (client_id, status)
+);

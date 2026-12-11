@@ -49,6 +49,20 @@ function world({ onPatch = ['u_curtis'] } = {}) {
   const db = {
     prepare(sql) {
       let args = []
+      // Which houses an assignment UPDATE moves, applied to the fake.
+      const assignHouses = (text) => {
+        const moved = []
+        if (/UPDATE properties SET assigned_rep_id = \?1.*territory_id IS NULL/s.test(text)) {
+          for (const [id, h] of houses) if (h.territory === null) { h.rep = args[0]; moved.push(id) }
+        } else if (/UPDATE properties SET assigned_rep_id = NULL/.test(text)) {
+          for (const [id, h] of houses) if (h.territory === args[2]) { h.rep = null; moved.push(id) }
+        } else if (/UPDATE properties SET assigned_rep_id = \?1.*assigned_rep_id IS NULL/s.test(text)) {
+          for (const [id, h] of houses) if (h.territory === args[3] && h.rep === null) { h.rep = args[0]; moved.push(id) }
+        } else {
+          throw new Error(`an UPDATE this test does not expect: ${text}`)
+        }
+        return moved
+      }
       const api = {
         bind(...a) {
           args = a
@@ -62,6 +76,9 @@ function world({ onPatch = ['u_curtis'] } = {}) {
         },
         async all() {
           log.push(sql)
+          // The same assignments, written with RETURNING so the caller learns
+          // which houses moved (they go on the agent API's change feed).
+          if (/UPDATE properties/.test(sql)) return { results: assignHouses(sql).map((id) => ({ id })) }
           if (/FROM territory_reps WHERE territory_id/.test(sql)) {
             return { results: [...reps].filter((k) => k.startsWith(`${args[0]}:`)).map((k) => ({ user_id: k.split(':')[1] })) }
           }
@@ -77,20 +94,8 @@ function world({ onPatch = ['u_curtis'] } = {}) {
             for (const k of [...reps]) if (k.startsWith(`${args[0]}:`)) reps.delete(k)
           } else if (/UPDATE territories SET rep_id/.test(sql)) {
             primary = args[0]
-          } else if (/UPDATE properties SET assigned_rep_id = \?1.*territory_id IS NULL/s.test(sql)) {
-            let n = 0
-            for (const h of houses.values()) if (h.territory === null) { h.rep = args[0]; n++ }
-            return { meta: { changes: n } }
-          } else if (/UPDATE properties SET assigned_rep_id = NULL/.test(sql)) {
-            let n = 0
-            for (const h of houses.values()) if (h.territory === args[2]) { h.rep = null; n++ }
-            return { meta: { changes: n } }
-          } else if (/UPDATE properties SET assigned_rep_id = \?1.*assigned_rep_id IS NULL/s.test(sql)) {
-            let n = 0
-            for (const h of houses.values()) if (h.territory === args[3] && h.rep === null) { h.rep = args[0]; n++ }
-            return { meta: { changes: n } }
           } else if (/UPDATE properties/.test(sql)) {
-            throw new Error(`an UPDATE this test does not expect: ${sql}`)
+            return { meta: { changes: assignHouses(sql).length } }
           }
           return { meta: { changes: 0 } }
         },

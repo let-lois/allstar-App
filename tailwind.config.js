@@ -163,6 +163,7 @@ export default {
           sold: '#166534',
           notinterested: '#94a3b8',
           dnc: '#b91c1c',
+          fiber: '#be185d',
         },
       },
       spacing: {

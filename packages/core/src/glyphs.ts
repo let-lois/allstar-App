@@ -28,3 +28,4 @@ export type GlyphName =
   | 'close'
   | 'check'
   | 'ban'
+  | 'fiber'

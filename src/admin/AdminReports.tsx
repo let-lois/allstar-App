@@ -17,6 +17,8 @@ import {
 } from './useAdminData'
 import { money, moneyFull } from '../lib/format'
 import { useAppStore } from '../store/useAppStore'
+import { Link } from 'react-router-dom'
+import { UNASSIGNED_TERRITORY } from './useAdminData'
 
 /**
  * Reports.
@@ -46,6 +48,34 @@ export function AdminReports() {
   }, [team, stats])
 
   const rangeLabel = RANGES.find((r) => r.key === range)?.label ?? ''
+
+  /*
+    Where the houses already have fiber, by territory: which areas are built
+    out, so the office can stop sending reps there (and knows where to go back
+    when the other provider's promotion ends). Every lead as it stands, not the
+    date range: a house that had fiber in March still has it.
+  */
+  const properties = useAppStore((s) => s.properties)
+  const territories = useAppStore((s) => s.territories)
+  const fiberByTerritory = useMemo(() => {
+    const by = new Map<string, { leads: number; fiber: number }>()
+    for (const p of Object.values(properties)) {
+      const key = p.territoryId ?? UNASSIGNED_TERRITORY
+      const row = by.get(key) ?? { leads: 0, fiber: 0 }
+      row.leads++
+      if (p.status === 'already_fiber') row.fiber++
+      by.set(key, row)
+    }
+    return [...by.entries()]
+      .filter(([, r]) => r.fiber > 0)
+      .map(([id, r]) => ({
+        id,
+        name: id === UNASSIGNED_TERRITORY ? 'No territory' : territories[id]?.name ?? 'Unknown territory',
+        ...r,
+        share: Math.round((r.fiber / r.leads) * 100),
+      }))
+      .sort((a, b) => b.share - a.share || b.fiber - a.fiber)
+  }, [properties, territories])
 
   const trendPoints = series.days.map((d, i) => ({
     day: d,
@@ -190,6 +220,36 @@ export function AdminReports() {
           <Bars data={conversionByRep} variant="single" format={(v) => `${v}%`} />
         </section>
       </div>
+
+      <section className="mt-4" data-testid="report-fiber">
+        <h2 className="text-sm font-bold">Already Fiber, by territory</h2>
+        <p className="mb-2 text-xs text-ink-mute">
+          Houses a rep marked Already Fiber, as a share of the territory’s leads. A high share means the area is
+          built out. Open a row to see the houses.
+        </p>
+        <DataList
+          rows={fiberByTerritory}
+          keyOf={(r) => r.id}
+          empty="No house has been marked Already Fiber yet."
+          columns={[
+            {
+              header: 'Territory',
+              cell: (r) => (
+                <Link
+                  className="font-medium text-accent hover:underline"
+                  to={`/admin/leads?status=already_fiber&territory=${r.id === UNASSIGNED_TERRITORY ? 'none' : encodeURIComponent(r.id)}`}
+                >
+                  {r.name}
+                </Link>
+              ),
+              phone: 'title',
+            },
+            { header: 'Already Fiber', cell: (r) => r.fiber.toLocaleString(), align: 'right' },
+            { header: 'Leads', cell: (r) => r.leads.toLocaleString(), align: 'right' },
+            { header: 'Share', cell: (r) => `${r.share}%`, align: 'right', phone: 'trailing', className: 'font-semibold' },
+          ]}
+        />
+      </section>
 
       {/*
         The breakdown was a plain eight-column table inside `overflow-hidden`,

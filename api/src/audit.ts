@@ -81,6 +81,11 @@ export type AuditAction =
   | 'settings.timezone'
   | 'integration.connected'
   | 'integration.disconnected'
+  /* A key for the agent API made or revoked. Never the key itself: the hint. */
+  | 'api_key.created'
+  | 'api_key.revoked'
+  /* A CRM sync setting changed, such as turning the built-in contact push off. */
+  | 'integration.settings_changed'
   | 'geocoder.connected'
   | 'geocoder.disconnected'
   | 'geocoder.changed'
@@ -99,6 +104,8 @@ export type AuditAction =
   | 'plan.created'
   | 'plan.updated'
   | 'plan.deleted'
+  /** The company's pipeline stages saved from Settings → Pipeline. */
+  | 'pipeline.changed'
 
 export interface AuditEntry {
   action: AuditAction

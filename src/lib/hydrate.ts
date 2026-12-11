@@ -90,6 +90,8 @@ export async function applyBootstrap(dto: BootstrapDTO, mergeOnly = false): Prom
   // The price list rides with settings: small, no history, needed offline at
   // the door. Absent (an older Worker) leaves what the phone already had.
   if (dto.plans) await db.metaSet('allstar.plans', dto.plans)
+  // The company's stages, for the same reason: a rep offline still sees them.
+  if (dto.pipeline) await db.metaSet('allstar.pipeline', dto.pipeline)
 
   /*
     The roster, same treatment and for the same reason as settings: it is one
@@ -204,4 +206,5 @@ export async function wipeCachedData(): Promise<void> {
   await db.metaSet('allstar.settings', undefined)
   await db.metaSet('allstar.timezone', undefined)
   await db.metaSet('allstar.plans', undefined)
+  await db.metaSet('allstar.pipeline', undefined)
 }

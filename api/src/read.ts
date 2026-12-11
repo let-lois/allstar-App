@@ -1,4 +1,5 @@
 import { readSettings } from './settings'
+import { readPipeline } from './pipeline'
 import { listPlans } from './deals'
 import { dayKeyIn } from './day'
 import { readMe } from './me'
@@ -351,8 +352,15 @@ export async function bootstrap(env: Env, user: SessionUser) {
       deal: dealByProperty.get(String(p.id)),
       // The plan this lead is being sold, as it stands on the price list now.
       plan: p.plan_id ? planById.get(String(p.plan_id)) : undefined,
+      // The pipeline stage someone chose for it. Which stage it shows is
+      // worked out from this and its status, on the phone (pipeline.ts).
+      stageId: p.stage_id ?? undefined,
+      // The stage name its CRM last sent, for a company with no stages set up.
+      crmStage: p.crm_stage ?? undefined,
     })),
     plans,
+    // The company's stages: a rep sees which one each lead is in.
+    pipeline: await readPipeline(env, user.clientId),
     routes: (routes.results as Record<string, unknown>[]).map((r) => ({
       id: r.id,
       repId: r.rep_id,

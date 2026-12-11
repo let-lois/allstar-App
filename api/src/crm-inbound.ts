@@ -1,9 +1,4 @@
-import { geocode, useCensusBase } from './geocode'
-import { territoryFor, parseBoundary, polygonAreaSqMiles, type TerritoryShape } from './geo'
-import { planInboundFill, isNoop, type InboundContact, type LocalLead } from './crm-merge'
-import { propertyIdFor } from './import'
-import { linkIds, localIdFor } from './integrations'
-import { isErased } from './erase'
+import { parseUpsert, upsertLead } from './lead-sync'
 import type { Env } from './types'
 
 /**
@@ -48,28 +43,45 @@ import type { Env } from './types'
  * and shows up in the console's unassigned count, where somebody can act on it.
  */
 
-/** Deliberately narrow. Anything not named here is ignored rather than guessed at. */
+/**
+ * Deliberately narrow. Anything not named here is ignored rather than guessed at.
+ *
+ * `rep_email` and `crm_stage` are not GoHighLevel's own fields. A GoHighLevel
+ * workflow's webhook action can send "custom data" alongside the contact, and
+ * these are the names to give it there — the assigned user's email and the
+ * opportunity's stage name — so a lead arrives with its rep and its stage label
+ * rather than assigned to nobody. Status changes are not accepted here: they
+ * move sales and need a person behind them, which is what the agent API's key
+ * is for.
+ */
 export interface GhlWebhookBody {
   type?: string
   locationId?: string
   id?: string
   contactId?: string
+  contact_id?: string
   firstName?: string
   lastName?: string
+  first_name?: string
+  last_name?: string
   name?: string
+  full_name?: string
   email?: string
   phone?: string
   address1?: string
   city?: string
   state?: string
   postalCode?: string
+  postal_code?: string
   country?: string
+  rep_email?: string | null
+  crm_stage?: string | null
 }
 
 export type InboundOutcome =
   | { status: 'created'; propertyId: string; placed: boolean }
-  | { status: 'filled'; propertyId: string; filled: string[] }
-  | { status: 'ignored'; reason: string }
+  | { status: 'filled'; propertyId: string; filled: string[]; warnings?: string[] }
+  | { status: 'ignored'; reason: string; candidates?: string[] }
 
 /**
  * A company's webhook secret, created on first request.
@@ -143,18 +155,17 @@ export async function clientForSecret(env: Env, secret: string): Promise<string 
 
 const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
-/** Their name fields are inconsistent; accept whichever arrived. */
-function personName(body: GhlWebhookBody): string {
-  const joined = [text(body.firstName), text(body.lastName)].filter(Boolean).join(' ')
-  return text(body.name) || joined
-}
-
 /**
  * Apply one webhook.
  *
  * Everything it can refuse, it refuses with a reason rather than an error: a
  * webhook that 500s gets retried by the sender, and retrying a payload we have
  * decided not to act on is load without benefit for both sides.
+ *
+ * Matching and writing are lead-sync.ts's, shared with the agent API, so a
+ * contact at a house we already have attaches to that house instead of
+ * becoming a second pin. What the webhook may do is narrower than the agent:
+ * fill blanks, never overwrite; add a lead; set the rep and the stage label.
  */
 export async function applyInbound(
   env: Env,
@@ -177,217 +188,47 @@ export async function applyInbound(
     return { status: 'ignored', reason: 'that payload is for a different GoHighLevel sub-account' }
   }
 
-  const remoteId = text(body.id) || text(body.contactId)
+  const remoteId = text(body.id) || text(body.contactId) || text(body.contact_id)
   if (!remoteId) return { status: 'ignored', reason: 'no contact id on the payload' }
 
-  const incoming: InboundContact = {
-    firstName: body.firstName,
-    lastName: body.lastName,
-    name: body.name,
-    email: body.email,
+  const raw: Record<string, unknown> = {
+    ghl_contact_id: remoteId,
+    name: text(body.name) || text(body.full_name) || undefined,
+    first_name: text(body.firstName) || text(body.first_name) || undefined,
+    last_name: text(body.lastName) || text(body.last_name) || undefined,
     phone: body.phone,
+    email: text(body.email) || undefined,
+    address1: body.address1,
     city: body.city,
     state: body.state,
-    postalCode: body.postalCode,
+    zip: body.postalCode ?? body.postal_code,
   }
+  if ('rep_email' in body) raw.rep_email = body.rep_email
+  if ('crm_stage' in body) raw.crm_stage = body.crm_stage
 
-  /* --- already ours? then the fill rule decides, and it fills blanks only --- */
+  const parsed = parseUpsert(raw, 'webhook')
+  if (!parsed.ok) return { status: 'ignored', reason: parsed.message }
 
-  const known = await localIdFor(env, clientId, 'contact', remoteId)
-  if (known) {
-    const property = await env.DB.prepare(
-      `SELECT id, city, state, zip FROM properties WHERE id = ?1 AND client_id = ?2`,
-    )
-      .bind(known, clientId)
-      .first<{ id: string; city: string | null; state: string | null; zip: string | null }>()
-    if (!property) return { status: 'ignored', reason: 'that lead no longer exists here' }
-
-    const contact = await env.DB.prepare(
-      `SELECT id, name, phone, email FROM contacts WHERE property_id = ?1
-        ORDER BY is_primary DESC, id LIMIT 1`,
-    )
-      .bind(known)
-      .first<{ id: string; name: string; phone: string | null; email: string | null }>()
-
-    const local: LocalLead = {
-      propertyId: property.id,
-      city: property.city,
-      state: property.state,
-      zip: property.zip,
-      contact: contact ?? null,
-    }
-    const plan = planInboundFill(local, incoming)
-    if (isNoop(plan)) {
-      return { status: 'ignored', reason: 'nothing to fill — Allstar already has a value for each' }
-    }
-
-    if (Object.keys(plan.property).length) {
-      const sets: string[] = []
-      const binds: unknown[] = [property.id, clientId]
-      for (const [field, value] of Object.entries(plan.property)) {
-        // Field names come from the plan's own closed key set, never from the
-        // payload, so this cannot become an injection point.
-        binds.push(value)
-        sets.push(`${field} = ?${binds.length}`)
+  const out = await upsertLead(env, clientId, null, parsed.input, 'webhook')
+  switch (out.result) {
+    case 'created':
+      return { status: 'created', propertyId: out.lead_id!, placed: out.placed ?? false }
+    case 'updated':
+      return {
+        status: 'filled',
+        propertyId: out.lead_id!,
+        filled: out.changed,
+        ...(out.warnings.length ? { warnings: out.warnings } : {}),
       }
-      await env.DB.prepare(
-        `UPDATE properties SET ${sets.join(', ')}, updated_at = ${Date.now()}
-          WHERE id = ?1 AND client_id = ?2`,
-      )
-        .bind(...binds)
-        .run()
-    }
-
-    if (plan.contact.action === 'update') {
-      await env.DB.prepare(
-        `UPDATE contacts SET phone = COALESCE(?2, phone), email = COALESCE(?3, email) WHERE id = ?1`,
-      )
-        .bind(plan.contact.id, plan.contact.phone ?? null, plan.contact.email ?? null)
-        .run()
-    } else if (plan.contact.action === 'create') {
-      await env.DB.prepare(
-        `INSERT INTO contacts (id, property_id, name, phone, email, is_primary)
-         VALUES (?1,?2,?3,?4,?5,1)`,
-      )
-        .bind(
-          `c_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
-          property.id,
-          plan.contact.name,
-          plan.contact.phone ?? null,
-          plan.contact.email ?? null,
-        )
-        .run()
-    }
-
-    return { status: 'filled', propertyId: property.id, filled: plan.filled }
+    case 'unchanged':
+      return { status: 'ignored', reason: 'nothing to fill — Allstar already has a value for each' }
+    case 'blocked':
+      return { status: 'ignored', reason: 'that address was erased, and is not being recreated' }
+    default:
+      return {
+        status: 'ignored',
+        reason: out.message ?? out.result,
+        ...(out.candidates ? { candidates: out.candidates } : {}),
+      }
   }
-
-  /* --- new to us --------------------------------------------------------- */
-
-  const address1 = text(body.address1)
-  if (!address1) {
-    // A contact with no address is not a lead this app can do anything with:
-    // there is no door to knock on, no territory to fall in, no pin to draw.
-    return { status: 'ignored', reason: 'no street address, so there is no door to knock on' }
-  }
-
-  const row = {
-    address1,
-    city: text(body.city),
-    state: text(body.state),
-    zip: text(body.postalCode),
-  }
-
-  /*
-    The same id an import would give this address. Deterministic and
-    tenant-scoped, so a lead that arrives from GoHighLevel and the same address
-    in a CSV are one row rather than two — the dedupe is free and does not depend
-    on anybody remembering to check.
-  */
-  const propertyId = await propertyIdFor(clientId, { ref: 'inbound', ...row })
-
-  /*
-    An erased address does not come back through the other door either. Without
-    this, erasing a lead and leaving GoHighLevel connected means the next webhook
-    for that contact recreates it — which is the same failure as the CSV path,
-    arriving on its own without anybody pressing anything.
-  */
-  if (await isErased(env, clientId, propertyId)) {
-    return { status: 'ignored', reason: 'that address was erased, and is not being recreated' }
-  }
-
-  const existing = await env.DB.prepare(
-    `SELECT id FROM properties WHERE id = ?1 AND client_id = ?2`,
-  )
-    .bind(propertyId, clientId)
-    .first<{ id: string }>()
-
-  /*
-    Census only, never a paid key — see the note at the top of this file. A
-    webhook has nobody to show a spend estimate to.
-  */
-  let lat = 0
-  let lng = 0
-  let placed = false
-  try {
-    useCensusBase(env.CENSUS_BASE_URL)
-    const [match] = await geocode([{ ref: 'inbound', ...row }], {})
-    if (match?.status === 'match' && typeof match.lat === 'number' && typeof match.lng === 'number') {
-      lat = match.lat
-      lng = match.lng
-      placed = true
-    }
-  } catch {
-    // An unplaced lead is a lead somebody can still work. A geocoder having a
-    // bad minute must not cost us the lead itself.
-    placed = false
-  }
-
-  let territoryId: string | null = null
-  if (placed) {
-    // Built exactly as the CSV import builds them, so a lead landing here and the
-    // same lead landing through a file fall in the same territory.
-    const drawn = await env.DB.prepare(
-      `SELECT id, rep_id, boundary FROM territories WHERE client_id = ?1 AND boundary IS NOT NULL`,
-    )
-      .bind(clientId)
-      .all<{ id: string; rep_id: string | null; boundary: string }>()
-    const shapes: TerritoryShape[] = []
-    for (const t of drawn.results ?? []) {
-      const boundary = parseBoundary(t.boundary)
-      if (!boundary) continue
-      shapes.push({
-        id: String(t.id),
-        repId: t.rep_id == null ? null : String(t.rep_id),
-        boundary,
-        areaSqMiles: polygonAreaSqMiles(boundary),
-      })
-    }
-    territoryId = shapes.length ? (territoryFor({ lat, lng }, shapes)?.id ?? null) : null
-  }
-
-  await env.DB.prepare(
-    `INSERT OR IGNORE INTO properties
-       (id, client_id, address1, city, state, zip, lat, lng, status, score, territory_id, updated_at)
-     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'new',50,?9,?10)`,
-  )
-    .bind(
-      propertyId,
-      clientId,
-      row.address1,
-      row.city || null,
-      row.state || null,
-      row.zip || null,
-      lat,
-      lng,
-      territoryId,
-      Date.now(),
-    )
-    .run()
-
-  const name = personName(body)
-  const phone = text(body.phone)
-  const email = text(body.email)
-  if (name || phone || email) {
-    await env.DB.prepare(
-      `INSERT INTO contacts (id, property_id, name, phone, email, is_primary)
-       VALUES (?1,?2,?3,?4,?5,1)`,
-    )
-      .bind(
-        `c_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
-        propertyId,
-        name || 'Unknown',
-        phone || null,
-        email || null,
-      )
-      .run()
-  }
-
-  // Linked whether or not the row was newly inserted: if the address already
-  // existed, this is still the GoHighLevel contact that corresponds to it, and
-  // without the link the next webhook would take the create path again.
-  await linkIds(env, clientId, 'contact', propertyId, remoteId)
-
-  return { status: existing ? 'filled' : 'created', propertyId, placed, filled: [] } as InboundOutcome
 }
-

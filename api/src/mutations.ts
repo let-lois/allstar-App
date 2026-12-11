@@ -7,13 +7,12 @@ import { canImport } from './import'
 import { parseBoundary, polygonAreaSqMiles, territoryFor, type TerritoryShape } from './geo'
 import { cancelDeal, recomputeDailyStats, setLeadPlan, syncDealToStatus, updateDeal, winDeal } from './deals'
 
-/** The statuses a person may set by hand; the same list the office's bulk change allows. */
-const SETTABLE_STATUSES = new Set(['new', 'contacted', 'follow_up', 'working', 'appointment', 'quoted', 'won', 'lost', 'dnc'])
-const STATUS_WORDS: Record<string, string> = {
-  new: 'New', contacted: 'Contacted', follow_up: 'Follow-up', working: 'Working', appointment: 'Appointment',
-  quoted: 'Quoted', won: 'Won', lost: 'Lost', dnc: 'Do Not Contact',
-}
 import type { Env, Mutation, MutationResult, SessionUser } from './types'
+// The statuses a person may set by hand; the same list the office's bulk change allows.
+import { SETTABLE_STATUSES, STATUS_WORDS, type LeadStatusCode } from './lead-status'
+import { canSetStage, findStage, readPipeline, stageLabel, stageMove } from './pipeline'
+import { effectiveStage } from './pipeline-rules'
+import { recordLeadChanges } from './lead-changes'
 
 /**
  * The write path.
@@ -42,6 +41,8 @@ export const OUTCOME_TO_STATUS: Record<string, string | undefined> = {
   not_interested: 'lost',
   sold: 'won',
   do_not_contact: 'dnc',
+  // Its own status: off the to-knock list, its own pin, never a sale and never Lost.
+  already_fiber: 'already_fiber',
 }
 
 // The outcomes that count as a real conversation live inline in the aggregate
@@ -352,6 +353,8 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
           num(p.createdAt) ?? Date.now(),
         )
         .run()
+      // A note is news for the CRM's copy of the lead too.
+      await recordLeadChanges(env, user.clientId, [propertyId])
       return
     }
 
@@ -770,6 +773,62 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
     }
 
     /*
+      A lead put in one of the company's pipeline stages, from the office.
+
+      The stage decides the status (pipeline.ts): a lead already of a status
+      that lands on the stage keeps it; any other takes the status the stage
+      behaves as, with the same sale rules as a status set by hand. Only
+      managers and admins get here, and they may lift a Do Not Contact, as
+      they may with a status. `stageId: null` hands the lead back to the stage
+      its status lands on, and changes nothing else.
+    */
+    case 'property.stage': {
+      const propertyId = str(p.propertyId)
+      if (!propertyId) throw new Error('property.stage: missing propertyId')
+      if (!canSetStage(user)) throw new Error('Only a manager or admin can move a lead to a stage.')
+      await assertMayEditProperty(env, user, propertyId)
+      const stageId = str(p.stageId) ?? null
+      const cfg = await readPipeline(env, user.clientId)
+      const stage = stageId ? findStage(cfg, { id: stageId }) : null
+      if (stageId && !stage) throw new Error('That stage no longer exists. Reload to see the current pipeline.')
+      const before = await env.DB.prepare(
+        'SELECT status, stage_id, assigned_rep_id FROM properties WHERE id = ?1 AND client_id = ?2',
+      )
+        .bind(propertyId, user.clientId)
+        .first<{ status: string; stage_id: string | null; assigned_rep_id: string | null }>()
+      if (!before) throw new Error('property not found in this account')
+      const current = (SETTABLE_STATUSES.has(before.status) ? before.status : 'new') as LeadStatusCode
+      const move = stageMove(cfg, current, stage ?? null)
+      if (move.status === before.status) {
+        if (move.stageId === (before.stage_id ?? null)) return
+        // The stage it already shows: nothing to record.
+        if (move.stageId && effectiveStage(cfg, { status: current, stageId: before.stage_id })?.id === move.stageId) return
+      }
+      const at = Date.now()
+      await env.DB.prepare(
+        'UPDATE properties SET stage_id = ?2, status = ?3, updated_at = ?4 WHERE id = ?1 AND client_id = ?5',
+      )
+        .bind(propertyId, move.stageId, move.status, at, user.clientId)
+        .run()
+      const was = stageLabel(cfg, current, before.stage_id)
+      const now = stageLabel(cfg, move.status, move.stageId)
+      const statusNote = move.status !== before.status ? ` · status ${STATUS_WORDS[move.status] ?? move.status}` : ''
+      // OR IGNORE keyed by the mutation id, as for a status (see above).
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO activity
+           (id, client_id, property_id, rep_id, type, summary, at)
+         VALUES (?1,?2,?3,?4,'status',?5,?6)`,
+      )
+        .bind(m.id, user.clientId, propertyId, user.id, `Stage set to ${now} (was ${was})${statusNote}`, at)
+        .run()
+      if (move.status !== before.status) {
+        await syncDealToStatus(env, user, propertyId, move.status, { repId: before.assigned_rep_id ?? user.id, wonAt: at })
+      }
+      await queueForCrm(env, user.clientId, 'contact.upsert', { propertyId }, `contact:${propertyId}`)
+      return
+    }
+
+    /*
       The plan a lead is being sold, on any lead — before the door says yes,
       or after. Anyone who may edit the lead. Rules in deals.ts.
     */
@@ -786,6 +845,7 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
       )
         .bind(m.id, user.clientId, propertyId, user.id, summary, Date.now())
         .run()
+      await recordLeadChanges(env, user.clientId, [propertyId])
       return
     }
 
@@ -808,6 +868,7 @@ async function applyOne(env: Env, user: SessionUser, m: Mutation): Promise<void>
       )
         .bind(m.id, user.clientId, propertyId, user.id, summary, Date.now())
         .run()
+      await recordLeadChanges(env, user.clientId, [propertyId])
       return
     }
 

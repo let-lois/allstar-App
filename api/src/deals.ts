@@ -1,5 +1,6 @@
 import { canImport } from './import'
 import { dayKeyIn, dayRangeIn } from './day'
+import { recordLeadsWith } from './lead-changes'
 import type { Env, SessionUser } from './types'
 
 /**
@@ -344,6 +345,8 @@ export async function updatePlan(env: Env, user: SessionUser, id: string, body: 
     )
     .first<Record<string, unknown>>()
   if (!row) return { error: 'No such plan.', status: 404 }
+  // A new name or price changes what every lead on the plan reads as.
+  if (clean.name !== undefined || clean.value !== undefined) await recordLeadsWith(env, user.clientId, 'plan_id', id)
   return toPlan(row)
 }
 
@@ -364,6 +367,8 @@ export async function deletePlan(
   if (!canImport(user)) return { error: 'Not permitted.', status: 403 }
   const plan = await planOf(env, user.clientId, id)
   if (!plan) return { error: 'No such plan.', status: 404 }
+  // Before the leads lose it: they go back to their estimate.
+  await recordLeadsWith(env, user.clientId, 'plan_id', id)
   // Cleared by hand as well as by the foreign key, so the counts are exact and
   // nothing depends on how the database was configured.
   const leads = await env.DB.prepare('UPDATE properties SET plan_id = NULL WHERE plan_id = ?1 AND client_id = ?2')

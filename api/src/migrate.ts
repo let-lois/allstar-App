@@ -734,6 +734,107 @@ const MIGRATIONS: Migration[] = [
         WHERE plan_id IS NULL AND EXISTS (SELECT 1 FROM deals d WHERE d.property_id = properties.id AND d.status = 'won' AND d.plan_id IS NOT NULL)`,
     ],
   },
+  /*
+    The outbox's dedupe index, which production never got.
+
+    Production records 006-integrations as applied, and has its tables and the
+    other two indexes, but not this one — most likely it was added to 006 after
+    006 had already run there, so it never ran. `enqueue` writes with
+    `ON CONFLICT (client_id, provider, dedupe_key) WHERE ...`, and SQLite refuses
+    that whole insert when no unique index matches the target. `queueForCrm`
+    swallows the error by design, so every CRM send since the integration
+    shipped failed to queue while the rep saw "Saved and uploaded" and the
+    Integrations screen said "Nothing queued".
+
+    IF NOT EXISTS makes this a no-op on a fresh database, where schema.sql
+    already creates it.
+  */
+  {
+    id: '029-outbox-dedupe-index',
+    statements: [
+      `CREATE UNIQUE INDEX IF NOT EXISTS integration_outbox_dedupe
+         ON integration_outbox(client_id, provider, dedupe_key)
+         WHERE dedupe_key IS NOT NULL AND status = 'pending'`,
+    ],
+  },
+  /*
+    The agent API: keys a company's own software signs in with, the feed of
+    lead changes it reads, and the CRM stage label it writes back. Mirrors
+    schema.sql — see the commentary there for why each exists.
+  */
+  {
+    id: '030-agent-api',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_keys (
+         id           TEXT PRIMARY KEY,
+         client_id    TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+         name         TEXT NOT NULL,
+         key_hash     TEXT NOT NULL UNIQUE,
+         key_hint     TEXT NOT NULL,
+         created_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+         created_at   INTEGER NOT NULL,
+         last_used_at INTEGER,
+         revoked_at   INTEGER,
+         revoked_by   TEXT REFERENCES users(id) ON DELETE SET NULL,
+         window_start INTEGER NOT NULL DEFAULT 0,
+         window_count INTEGER NOT NULL DEFAULT 0
+       )`,
+      `CREATE INDEX IF NOT EXISTS api_keys_by_client ON api_keys(client_id)`,
+      `CREATE TABLE IF NOT EXISTS lead_changes (
+         seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+         client_id    TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+         property_id  TEXT NOT NULL,
+         at           INTEGER NOT NULL,
+         UNIQUE (client_id, property_id)
+       )`,
+      `CREATE INDEX IF NOT EXISTS lead_changes_feed ON lead_changes(client_id, seq)`,
+      {
+        sql: 'ALTER TABLE properties ADD COLUMN crm_stage TEXT',
+        skipIfColumn: { table: 'properties', column: 'crm_stage' },
+      },
+    ],
+  },
+  /*
+    A company's own pipeline stages (see pipeline.ts).
+
+    Stages are presentation and mapping over the nine built-in statuses, never
+    a replacement for them: each stage "behaves as" one status, which is what
+    keeps the map, open/closed, sales and reports working whatever a company
+    calls its stages. `properties.stage_id` is the stage someone chose; the
+    stage a lead shows is derived from it and the lead's status at read time.
+  */
+  {
+    id: '031-pipeline-stages',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS pipeline_stages (
+         id              TEXT PRIMARY KEY,
+         client_id       TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+         name            TEXT NOT NULL,
+         behaves_as      TEXT NOT NULL,
+         position        INTEGER NOT NULL DEFAULT 0,
+         hidden          INTEGER NOT NULL DEFAULT 0,
+         ghl_stage_id    TEXT,
+         ghl_pipeline_id TEXT,
+         created_at      INTEGER NOT NULL,
+         updated_at      INTEGER NOT NULL
+       )`,
+      `CREATE INDEX IF NOT EXISTS pipeline_stages_by_client ON pipeline_stages(client_id, position)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS pipeline_stages_ghl
+         ON pipeline_stages(client_id, ghl_stage_id) WHERE ghl_stage_id IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS pipeline_status_stages (
+         client_id  TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+         status     TEXT NOT NULL,
+         stage_id   TEXT NOT NULL REFERENCES pipeline_stages(id) ON DELETE CASCADE,
+         PRIMARY KEY (client_id, status)
+       )`,
+      {
+        sql: 'ALTER TABLE properties ADD COLUMN stage_id TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL',
+        skipIfColumn: { table: 'properties', column: 'stage_id' },
+      },
+      // Deleting a stage finds the leads that point at it through this, not a scan of every lead.
+      `CREATE INDEX IF NOT EXISTS properties_by_stage ON properties(stage_id) WHERE stage_id IS NOT NULL`,
+    ],
+  },
 ]
 
 async function hasColumn(

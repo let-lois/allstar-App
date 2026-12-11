@@ -18,6 +18,7 @@ import { GeocodingPanel } from './GeocodingPanel'
 import { GoogleStatusPanel } from './GoogleStatusPanel'
 import { ReportingPanel } from './ReportingPanel'
 import { CompanyPanel } from './CompanyPanel'
+import { PipelinePanel } from './PipelinePanel'
 
 /**
  * Client configuration.
@@ -34,7 +35,7 @@ import { CompanyPanel } from './CompanyPanel'
  */
 export function AdminSettings() {
   const [tab, setTab] = useState<
-    'outcomes' | 'notes' | 'photos' | 'reporting' | 'integrations' | 'geocoding' | 'company'
+    'outcomes' | 'pipeline' | 'notes' | 'photos' | 'reporting' | 'integrations' | 'geocoding' | 'company'
   >('outcomes')
 
   const stored = useAppStore((s) => s.settings)
@@ -114,6 +115,7 @@ export function AdminSettings() {
         {(
           [
             ['outcomes', 'Visit outcomes'],
+            ['pipeline', 'Pipeline'],
             ['notes', 'Note templates'],
             ['photos', 'Photo categories'],
             ['reporting', 'Reporting'],
@@ -342,6 +344,7 @@ export function AdminSettings() {
         </section>
       )}
 
+      {tab === 'pipeline' && <PipelinePanel />}
       {tab === 'company' && <CompanyPanel />}
       {tab === 'reporting' && <ReportingPanel />}
       {tab === 'integrations' && <IntegrationsPanel />}
@@ -367,7 +370,7 @@ export function AdminSettings() {
         do. It would be actively wrong under the integrations tab — nothing
         there is a label, and none of it reaches a rep's phone.
       */}
-      {tab !== 'integrations' && tab !== 'reporting' && tab !== 'geocoding' && tab !== 'company' && (
+      {tab !== 'integrations' && tab !== 'reporting' && tab !== 'geocoding' && tab !== 'company' && tab !== 'pipeline' && (
       <p className="mt-4 rounded-field bg-surface-sunk px-4 py-3 text-xs leading-relaxed text-ink-mute">
         {mode === 'live'
           ? 'These are the words reps see. Codes never change, so renaming an outcome keeps every report and every pipeline rule intact — and a rep whose phone is offline keeps the last labels it synced.'

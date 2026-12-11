@@ -94,13 +94,17 @@ import { exportLeadsCsv } from './export'
 import { persistError, readErrors } from './error-log'
 import { setLeadStatus } from './lead-edit'
 import { createPlan, deletePlan, listPlans, updatePlan } from './deals'
+import { ghlPipelines, readPipeline, savePipeline } from './pipeline'
 import { canReviewConflicts, listConflicts, reviewConflict } from './stale'
 import { applyInbound, clientForSecret, webhookSecret } from './crm-inbound'
+import { handleAgentRequest } from './agent-api'
+import { createApiKey, listApiKeys, revokeApiKey } from './agent-keys'
 import {
   canManageIntegrations,
   connectIntegration,
   disconnectIntegration,
   queueDepth,
+  setGhlSettings,
   readIntegration,
   setGhlCalendar,
 } from './integrations'
@@ -144,6 +148,7 @@ const OUTCOME_CODES = [
   'not_interested',
   'sold',
   'do_not_contact',
+  'already_fiber',
 ]
 const PHOTO_CATEGORY_KEYS = [
   'property',
@@ -844,6 +849,24 @@ export default {
       }
 
       /*
+        The agent API — a company's own software reading lead changes and
+        writing CRM updates back (agent-api.ts, docs/AGENT_API.md).
+
+        Above the session boundary because the caller has no login. It is not
+        public: `handleAgentRequest` authenticates the API key before it does
+        anything else, and the key alone decides which company a request reads
+        or writes. Nothing in the path or the body can choose a tenant.
+      */
+      {
+        const agent = /^\/api\/agent\/v1\/([A-Za-z0-9_/-]{1,140})$/.exec(path)
+        if (agent) {
+          const res = await handleAgentRequest(env, req, agent[1], url)
+          logResponse(ctx, res.status)
+          return res
+        }
+      }
+
+      /*
         Basemap tiles, proxied so the MapTiler key never ships in a bundle.
 
         Above the session boundary because the map draws tiles with `<image
@@ -1281,6 +1304,31 @@ export default {
         return json(result, 200, cors)
       }
 
+      /* --- the company's pipeline stages ------------------------------------- */
+      //
+      // Read by anyone signed in (a rep's phone shows a lead's stage); changed
+      // by admins (pipeline.ts says so).
+      if (path === '/api/pipeline' && req.method === 'GET') {
+        return json({ pipeline: await readPipeline(env, user.clientId) }, 200, cors)
+      }
+      if (path === '/api/pipeline' && req.method === 'PUT') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const result = await savePipeline(env, user, body)
+        if ('error' in result) return json({ error: result.error }, result.status, cors)
+        await recordAudit(env, user, {
+          action: 'pipeline.changed',
+          targetType: 'settings',
+          targetLabel: 'Pipeline stages',
+          detail: { stages: result.pipeline.stages.map((s) => `${s.name} (${s.behavesAs}${s.hidden ? ', hidden' : ''})`), leadsAffected: result.leadsAffected },
+        })
+        return json(result, 200, cors)
+      }
+      if (path === '/api/pipeline/ghl' && req.method === 'GET') {
+        const result = await ghlPipelines(env, user)
+        if ('error' in result) return json({ error: result.error }, result.status, cors)
+        return json(result, 200, cors)
+      }
+
       /* --- a company's own CRM ---------------------------------------------- */
       //
       // Read is admin-only even though it returns no token: the queue depth and
@@ -1475,6 +1523,45 @@ export default {
         )
         if (!result.ok) return json({ error: result.error }, result.status, cors)
         return json({ calendarId: result.calendarId ?? null }, 200, cors)
+      }
+
+      /*
+        The built-in contact push, on or off. Off once the company's own agent
+        writes their CRM through the agent API, so there is one writer, not two.
+      */
+      if (path === '/api/integrations/ghl/settings' && req.method === 'PUT') {
+        if (!canManageIntegrations(user)) return json({ error: 'Not permitted.' }, 403, cors)
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const result = await setGhlSettings(env, user, { pushContacts: body.pushContacts })
+        if (!result.ok) return json({ error: result.error }, result.status, cors)
+        return json({ pushContacts: result.pushContacts }, 200, cors)
+      }
+
+      /*
+        Keys for the agent API. Same permission as connecting the CRM. A new key
+        is in the response once and never again — there is no route that reads
+        one back.
+      */
+      if (path === '/api/integrations/agent-keys' && req.method === 'GET') {
+        const result = await listApiKeys(env, user)
+        if ('error' in result) return json({ error: result.error }, result.status, cors)
+        return json({ keys: result }, 200, cors)
+      }
+
+      if (path === '/api/integrations/agent-keys' && req.method === 'POST') {
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const result = await createApiKey(env, user, { name: body.name })
+        if ('error' in result) return json({ error: result.error }, result.status, cors)
+        return json(result, 201, { ...cors, 'cache-control': 'no-store' })
+      }
+
+      {
+        const revoke = /^\/api\/integrations\/agent-keys\/([A-Za-z0-9_-]{1,40})\/revoke$/.exec(path)
+        if (revoke && req.method === 'POST') {
+          const result = await revokeApiKey(env, user, revoke[1])
+          if ('error' in result) return json({ error: result.error }, result.status, cors)
+          return json(result, 200, cors)
+        }
       }
 
       if (path === '/api/integrations/ghl/drain' && req.method === 'POST') {

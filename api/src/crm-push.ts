@@ -116,6 +116,14 @@ function contactBody(row: PropertyRow, locationId: string): Record<string, unkno
     postalCode: row.zip || undefined,
     source: 'Allstar',
     /*
+      A household that asked a rep to stop must stop hearing from the office
+      too. A tag alone did not do that — the CRM's dialler and campaigns read
+      the contact's DND flag, not our tags. Only ever turned *on* from here:
+      lifting a DND in their CRM is a decision for their office, and DND may
+      have been set there for reasons this app knows nothing about.
+    */
+    ...(row.status === 'dnc' ? { dnd: true } : {}),
+    /*
       Deduped: the derived status and the outcome that produced it are often the
       same word — an `appointment` outcome sets an `appointment` status — and
       sending `allstar-appointment` twice puts a visibly duplicated tag on the

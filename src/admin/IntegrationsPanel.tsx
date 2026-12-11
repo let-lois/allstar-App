@@ -8,6 +8,7 @@ import {
   apiIntegrations,
   apiGhlWebhook,
   apiSetGhlCalendar,
+  apiSetGhlSettings,
   type IntegrationDTO,
   type IntegrationQueueDTO,
 } from '../lib/http'
@@ -15,6 +16,7 @@ import { liveToken } from '../lib/session'
 import { relative } from '../lib/format'
 import { useAppStore } from '../store/useAppStore'
 import { SkeletonRows } from '../components/ui/Skeleton'
+import { AgentKeysPanel } from './AgentKeysPanel'
 
 /**
  * Connecting the company's own CRM.
@@ -54,6 +56,8 @@ export function IntegrationsPanel() {
   const [savingCalendar, setSavingCalendar] = useState(false)
   const [hookUrl, setHookUrl] = useState<string | null>(null)
   const [hookBusy, setHookBusy] = useState(false)
+  const [pushContacts, setPushContacts] = useState(true)
+  const [savingPush, setSavingPush] = useState(false)
 
   async function load() {
     const t = liveToken()
@@ -67,8 +71,9 @@ export function IntegrationsPanel() {
       setQueue(res.queue)
       // Pre-filled, unlike the token: this is a setting rather than a secret, and
       // an admin changing it needs to see what it is now.
-      const cfg = res.integration?.config as { calendarId?: string } | undefined
+      const cfg = res.integration?.config as { calendarId?: string; pushContacts?: boolean } | undefined
       setCalendarId(typeof cfg?.calendarId === 'string' ? cfg.calendarId : '')
+      setPushContacts(cfg?.pushContacts !== false)
     } catch {
       // A failure to read the status is not worth an alarm on this screen —
       // the connect form still works, and the next load will say.
@@ -218,8 +223,16 @@ export function IntegrationsPanel() {
           <h2 className="text-sm font-bold">Leads from GoHighLevel</h2>
           <p className="mt-0.5 text-xs leading-relaxed text-ink-mute">
             Paste this URL into a GoHighLevel workflow webhook to have new and
-            updated contacts arrive in Allstar. Contacts with no street address are
-            ignored — there is no door to knock on.
+            updated contacts arrive in Allstar. A contact at a house Allstar already
+            has is matched to that house rather than added again, and only fills in
+            what is missing. Contacts with no street address are ignored — there is
+            no door to knock on.
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-ink-mute">
+            Optional, as custom data on the webhook: <span className="font-mono">rep_email</span>{' '}
+            (the assigned user&rsquo;s email, to set the rep) and{' '}
+            <span className="font-mono">crm_stage</span> (the opportunity&rsquo;s stage name, kept with
+            the lead). To change a lead&rsquo;s status or sale, use an agent API key below.
           </p>
 
           {hookUrl ? (
@@ -346,6 +359,57 @@ export function IntegrationsPanel() {
           </form>
         </section>
       )}
+
+      {/*
+        One writer into the CRM, not two. The built-in push matches contacts on
+        phone or email; an agent using the API matches on the address too. Both
+        writing the same CRM is how a customer ends up with duplicates, so once
+        their agent does the job, this goes off. The agent's feed is unaffected.
+      */}
+      {connected && (
+        <section className="card p-5">
+          <h2 className="text-sm font-bold">Contacts</h2>
+          <label className="mt-3 flex cursor-pointer items-start gap-3 text-[13px] leading-relaxed">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={pushContacts}
+              disabled={savingPush}
+              onChange={async (e) => {
+                const t = liveToken()
+                if (!t) return
+                const next = e.target.checked
+                setSavingPush(true)
+                setError(null)
+                setNotice(null)
+                try {
+                  const res = await apiSetGhlSettings(t, { pushContacts: next })
+                  setPushContacts(res.pushContacts)
+                  setNotice(
+                    res.pushContacts
+                      ? 'Allstar will send contacts to GoHighLevel again.'
+                      : 'Allstar will stop sending contacts. Your agent API key keeps working.',
+                  )
+                } catch (err) {
+                  setError(describeError(err, 'Could not save that setting.'))
+                } finally {
+                  setSavingPush(false)
+                }
+              }}
+            />
+            <span>
+              <span className="font-semibold">Send contacts with the built-in sync</span>
+              <span className="block text-xs text-ink-mute">
+                Turn this off if your own software writes your CRM through an agent API key, so
+                only one thing writes contacts and nothing is duplicated. Do Not Contact is sent
+                as DND either way while it is on.
+              </span>
+            </span>
+          </label>
+        </section>
+      )}
+
+      {mode === 'live' && <AgentKeysPanel />}
 
       {/*
         Shown whether or not something is already connected: rotating a token is

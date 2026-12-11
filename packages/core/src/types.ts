@@ -70,6 +70,8 @@ export type OutcomeCode =
   | 'not_interested'
   | 'sold'
   | 'do_not_contact'
+  /** The house already has fiber: a skip for now, not a no. */
+  | 'already_fiber'
 
 export interface OutcomeDef {
   code: OutcomeCode
@@ -108,6 +110,15 @@ export type LeadStatus =
   | 'won'
   | 'lost'
   | 'dnc'
+  /**
+   * The house already has fiber from someone else.
+   *
+   * Its own status, not Lost: nobody said no, and the house may be worth a
+   * knock when the other provider's promotion ends. Closed for knocking (off
+   * the to-knock list, its own pin so the next rep skips it), never a sale,
+   * and set back to anything else by a later visit or an edit.
+   */
+  | 'already_fiber'
 
 export interface Contact {
   id: string
@@ -173,6 +184,14 @@ export interface Property {
    * the plan its sale takes when it is won.
    */
   plan?: Pick<Plan, 'id' | 'name' | 'value'>
+  /**
+   * The company pipeline stage someone chose for this lead. Which stage it is
+   * in is worked out from this and its status (`effectiveStage` in pipeline.ts):
+   * the choice holds only while the status still fits it.
+   */
+  stageId?: string
+  /** The stage name the company's CRM last sent. Shown only when no stages are set up. */
+  crmStage?: string
 }
 
 /**
@@ -511,6 +530,8 @@ export type MutationKind =
   | 'deal.update'
   /** The plan a lead is being sold, on any lead. */
   | 'property.plan'
+  /** A lead put in one of the company's pipeline stages, by the office. */
+  | 'property.stage'
 
 export interface Mutation {
   id: string

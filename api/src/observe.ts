@@ -48,6 +48,11 @@ export function routeOf(path: string): string {
     .replace(/^\/api\/users\/[^/]+/, '/api/users/:id')
     .replace(/^\/api\/photos\/[^/]+/, '/api/photos/:id')
     .replace(/^\/invite\/[^/]+/, '/invite/:token')
+    // Secrets and ids out of the logs and the console's error list: the
+    // webhook URL *is* its credential, so it must never be written down.
+    .replace(/^\/api\/webhooks\/ghl\/[^/]+/, '/api/webhooks/ghl/:secret')
+    .replace(/^\/api\/agent\/v1\/leads\/(?!search$|upsert$)[^/]+/, '/api/agent/v1/leads/:id')
+    .replace(/^\/api\/integrations\/agent-keys\/[^/]+/, '/api/integrations/agent-keys/:id')
 }
 
 type Level = 'info' | 'warn' | 'error'

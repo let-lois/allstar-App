@@ -48,6 +48,7 @@ import {
   apiGenerateTerritoryLeads,
   type GeneratedLeads,
   apiCreatePlan,
+  apiSavePipeline,
   apiDeletePlan,
   apiUpdatePlan,
 } from '../lib/http'
@@ -66,6 +67,7 @@ import {
 import { OUTCOME_TO_STATUS, STATUS_LABEL } from '../data/outcomes'
 import { dayKey, moneyFull } from '../lib/format'
 import { canSetDealValue, dealOnWin, onPlan } from '@allstar/core/deals'
+import { EMPTY_PIPELINE, effectiveStage, statusForStage, type PipelineConfig } from '@allstar/core/pipeline'
 import { pointInPolygon } from '../lib/geo'
 import { getPosition, type Position } from '../lib/geo'
 import type { ClientSettings } from '../lib/settings'
@@ -127,6 +129,8 @@ interface AppState {
   settings: ClientSettings
   /** The company's price list, retired plans included (they name old sales). */
   plans: Plan[]
+  /** The company's pipeline stages (Settings → Pipeline). Empty until an admin sets them up. */
+  pipeline: PipelineConfig
   /**
    * The company's reporting calendar, as the server sees it.
    *
@@ -339,6 +343,14 @@ interface AppState {
   setVisitPlan: (visitId: string, planId: string | null) => Promise<void>
   /** The plan a lead is being sold, on any lead; null clears it. Moves a sold lead's sale onto it too. */
   setLeadPlan: (propertyId: string, planId: string | null) => Promise<void>
+  /**
+   * Put a lead in one of the company's stages; null hands it back to the stage
+   * its status lands on. Changes its status only if the stage needs another.
+   * Managers and admins; the server checks again.
+   */
+  setLeadStage: (propertyId: string, stageId: string | null) => Promise<void>
+  /** Replace the company's stages. Admins. Live: through the API, then cached. Demo: on this device. */
+  savePipeline: (pipeline: PipelineConfig) => Promise<{ leadsAffected: number }>
   /** Take a plan off the price list for good. Leads on it go back to no plan; sales keep its name. */
   deletePlan: (id: string) => Promise<void>
   /**
@@ -463,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   roster: [],
   settings: {},
   plans: [],
+  pipeline: EMPTY_PIPELINE,
   timezone: '',
   activeVisitId: null,
 
@@ -602,6 +615,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ])
     const settings = (await db.metaGet<ClientSettings>('allstar.settings')) ?? {}
     const plans = (await db.metaGet<Plan[]>('allstar.plans')) ?? []
+    const pipeline = (await db.metaGet<PipelineConfig>('allstar.pipeline')) ?? EMPTY_PIPELINE
     const timezone = (await db.metaGet<string>('allstar.timezone')) ?? ''
     /*
       The profile photo, keyed by user id rather than folded into the session.
@@ -679,6 +693,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           : seedTeam(mode),
       settings,
       plans,
+      pipeline,
       timezone,
       activeVisitId: openVisit?.id ?? null,
     })
@@ -1150,6 +1165,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       team: [],
       settings: {},
       plans: [],
+      pipeline: EMPTY_PIPELINE,
       activeVisitId: null,
     })
   },
@@ -1696,6 +1712,71 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     await db.put('activity', event)
     set((s) => ({ activity: [event, ...s.activity] }))
+  },
+
+  async setLeadStage(propertyId, stageId) {
+    const current = get().properties[propertyId]
+    if (!current) throw new Error('That lead is no longer on this phone.')
+    const pipeline = get().pipeline
+    const stage = stageId ? pipeline.stages.find((st) => st.id === stageId) : undefined
+    if (stageId && !stage) throw new Error('That stage is no longer in the pipeline.')
+    const was = effectiveStage(pipeline, current)
+    const status = stage ? statusForStage(pipeline, stage, current.status) : current.status
+    if ((stage?.id ?? undefined) === current.stageId && status === current.status) return
+    // Won by hand is a sale too; leaving Won ends it. The server does the same.
+    const deal =
+      status === current.status
+        ? current.deal
+        : status === 'won'
+          ? dealOnWin(current, get().plans, { repId: current.assignedRepId ?? get().user?.id, at: Date.now() })
+          : undefined
+    const next: Property = { ...current, stageId: stage?.id, status, deal }
+    await db.put('properties', next)
+    set((s) => ({ properties: { ...s.properties, [propertyId]: next } }))
+    const mutationId = await enqueue('property.stage', { propertyId, stageId: stage?.id ?? null })
+    const now = effectiveStage(pipeline, next)
+    const event: ActivityEvent = {
+      id: mutationId,
+      propertyId,
+      repId: get().user?.id ?? '',
+      type: 'status',
+      summary:
+        `Stage set to ${now?.name ?? STATUS_LABEL[status]} (was ${was?.name ?? STATUS_LABEL[current.status]})` +
+        (status !== current.status ? ` · status ${STATUS_LABEL[status]}` : ''),
+      at: Date.now(),
+    }
+    await db.put('activity', event)
+    set((s) => ({ activity: [event, ...s.activity] }))
+  },
+
+  async savePipeline(pipeline) {
+    let saved: PipelineConfig
+    let leadsAffected = 0
+    if (get().mode === 'live') {
+      const token = liveToken()
+      if (!token) throw new Error('Sign in again to change the pipeline.')
+      const res = await apiSavePipeline(token, pipeline)
+      saved = res.pipeline
+      leadsAffected = res.leadsAffected
+    } else {
+      // Demo: the same order and the same ids the server would keep.
+      saved = {
+        stages: pipeline.stages.map((st, i) => ({ ...st, id: st.id || uid('stg'), position: i })),
+        stageForStatus: { ...pipeline.stageForStatus },
+      }
+    }
+    // A stage that is gone leaves the leads someone put in it, as on the server.
+    const kept = new Set(saved.stages.map((st) => st.id))
+    const touched = Object.values(get().properties)
+      .filter((p) => p.stageId && !kept.has(p.stageId))
+      .map((p) => ({ ...p, stageId: undefined }))
+    if (touched.length) await db.putAll('properties', touched)
+    await db.metaSet('allstar.pipeline', saved)
+    set((s) => ({
+      pipeline: saved,
+      properties: touched.length ? { ...s.properties, ...Object.fromEntries(touched.map((p) => [p.id, p])) } : s.properties,
+    }))
+    return { leadsAffected }
   },
 
   async deletePlan(id) {

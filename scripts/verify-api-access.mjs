@@ -93,6 +93,8 @@ const ROUTES = {
   "/api/settings|GET": { how: 'session' },
   // The price list: every rep reads it to pick a plan at the door.
   "/api/plans|GET": { how: 'session' },
+  // The company's pipeline stages: a rep's phone shows which one a lead is in.
+  "/api/pipeline|GET": { how: 'session' },
 
   "/api/invites|POST": { how: 'inline', guard: 'canInvite' },
   "/api/users|GET": { how: 'inline', guard: 'canImport' },
@@ -132,6 +134,11 @@ const ROUTES = {
   "/api/integrations/ghl/drain|POST": { how: 'inline', guard: 'canManageIntegrations' },
   "/api/integrations/ghl/calendar|PUT": { how: 'inline', guard: 'canManageIntegrations' },
   "/api/integrations/ghl/webhook|POST": { how: 'inline', guard: 'canManageIntegrations' },
+  "/api/integrations/ghl/settings|PUT": { how: 'inline', guard: 'canManageIntegrations' },
+  // Agent API keys: made and listed by whoever may connect the CRM. The
+  // functions decide the role themselves, so the guard travels with them.
+  "/api/integrations/agent-keys|GET": { how: 'delegate', fn: 'listApiKeys', file: 'agent-keys.ts' },
+  "/api/integrations/agent-keys|POST": { how: 'delegate', fn: 'createApiKey', file: 'agent-keys.ts' },
   /*
     Erasure. The one destructive action in the product with no undo, and the
     permission is deliberately narrower than importing — `canErase` is checked
@@ -161,6 +168,9 @@ const ROUTES = {
 
   "/api/settings|POST": { how: 'delegate', fn: 'writeSettings', file: 'settings.ts' },
   "/api/plans|POST": { how: 'delegate', fn: 'createPlan', file: 'deals.ts' },
+  // Admins edit the pipeline and load it from their CRM; pipeline.ts checks.
+  "/api/pipeline|PUT": { how: 'delegate', fn: 'savePipeline', file: 'pipeline.ts' },
+  "/api/pipeline/ghl|GET": { how: 'delegate', fn: 'ghlPipelines', file: 'pipeline.ts' },
   "/api/settings/timezone|POST": { how: 'delegate', fn: 'writeTimezone', file: 'settings.ts' },
   "/api/properties/assign|POST": { how: 'delegate', fn: 'assignProperties', file: 'assign.ts' },
   "/api/properties/territory|POST": { how: 'delegate', fn: 'moveToTerritory', file: 'assign.ts' },
@@ -243,6 +253,23 @@ const REGEX_ROUTES = {
   '/^\\/api\\/tiles\\/([a-z]+)\\/(\\d{1,2})\\/(\\d{1,7})\\/(\\d{1,7})\\.(png|jpg)$/': {
     match: "/^\\/api\\/tiles\\/([a-z]+)\\/(\\d{1,2})\\/(\\d{1,7})\\/(\\d{1,7})\\.(png|jpg)$/.exec(path)",
     public: 'tiles.ts whitelists layer and zoom; smoke:tiles drives the refusals',
+  },
+  /*
+    The agent API. Above the session boundary because the caller is software
+    with no login — but not public: the API key in the Authorization header is
+    the credential, and the only thing that decides the tenant. The gate checks
+    the route hands straight to the handler, and that the handler authenticates
+    before its first query and takes the company from the key and nowhere else.
+  */
+  '/^\\/api\\/agent\\/v1\\/([A-Za-z0-9_/-]{1,140})$/': {
+    match: "/^\\/api\\/agent\\/v1\\/([A-Za-z0-9_/-]{1,140})$/.exec(path)",
+    apiKey: { handler: 'handleAgentRequest', file: 'agent-api.ts', auth: 'authenticateAgent' },
+  },
+  // Revoke one agent API key. agent-keys.ts decides the role.
+  '/^\\/api\\/integrations\\/agent-keys\\/([A-Za-z0-9_-]{1,40})\\/revoke$/': {
+    match: "/^\\/api\\/integrations\\/agent-keys\\/([A-Za-z0-9_-]{1,40})\\/revoke$/.exec(path)",
+    delegates: ['revokeApiKey'],
+    file: 'agent-keys.ts',
   },
   '/^\\/api\\/properties\\/[^/]+\\/photos$/': {
     match: "/^\\/api\\/properties\\/[^/]+\\/photos$/.test(path)",
@@ -505,6 +532,21 @@ for (const route of found) {
         if (fnAt < 0) throw new Error(`${fn} is gone from ${decl.file} — update this gate`)
         ok(decidesRole(fnSrc.slice(fnAt, fnAt + 1200)), `and ${fn} decides the role itself`)
       }
+    }
+
+    if (decl.apiKey) {
+      const { handler, file, auth } = decl.apiKey
+      ok(new RegExp(`await ${handler}\\(env, req,`).test(region), `${pattern} hands the request to ${handler}`)
+      const fnSrc = readFileSync(new URL(`../api/src/${file}`, import.meta.url), 'utf8')
+      const at = fnSrc.indexOf(`export async function ${handler}`)
+      if (at < 0) throw new Error(`${handler} is gone from ${file} — update this gate`)
+      const fnBody = fnSrc.slice(at)
+      const authAt = fnBody.indexOf(`await ${auth}(env, req)`)
+      const firstQuery = fnBody.search(/env\.DB\.|await (latestSeq|readChanges|leadSnapshots|listPlans|upsertLead)\(/)
+      ok(authAt >= 0 && (firstQuery < 0 || authAt < firstQuery), `and ${handler} authenticates with ${auth} before its first query`)
+      ok(/if \(!auth\.ok\)\s*\{?\s*\n?\s*return/.test(fnBody), `and refuses outright when the key is not accepted`)
+      ok(/const clientId = auth\.actor\.clientId/.test(fnBody), `and takes the company from the key`)
+      ok(!/(body|url\.searchParams|req\.headers)[^\n]*client_?[iI]d/.test(fnBody), `and never reads a company id from the request`)
     }
 
     if (decl.credential) {

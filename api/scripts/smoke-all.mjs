@@ -118,6 +118,8 @@ const TESTS = [
   { script: 'smoke:daybreak', kind: 'hosted', port: 8804 },
   { script: 'smoke:crm-push', kind: 'hosted', port: 8811 },
   { script: 'smoke:crm-inbound', kind: 'hosted', port: 8821 },
+  { script: 'smoke:agent-api', kind: 'hosted', port: 8895 },
+  { script: 'smoke:pipeline', kind: 'hosted', port: 8921 },
   { script: 'smoke:erase', kind: 'hosted', port: 8831 },
   { script: 'smoke:stale', kind: 'hosted', port: 8834 },
   { script: 'smoke:backup', kind: 'hosted', port: 8817 },
