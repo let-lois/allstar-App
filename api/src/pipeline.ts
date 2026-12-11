@@ -172,7 +172,7 @@ export async function savePipeline(env: Env, actor: SessionUser, body: unknown):
     never "this changed", so that is harmless.
   */
   const sig = (s: PipelineStage | undefined) =>
-    s ? `${s.id}\u0000${s.name}\u0000${s.ghlStageId ?? ''}\u0000${s.behavesAs}` : ''
+    s ? [s.id, s.name, s.ghlStageId ?? '', s.ghlPipelineId ?? '', s.behavesAs].join('\u0000') : ''
   const goneSet = new Set(gone)
   const record = new Map<string, { status: string; stageId: string | null }>()
   for (const k of kinds.results ?? []) {

@@ -125,7 +125,10 @@ export function PipelinePanel() {
       const byName = new Map(d.stages.map((s) => [s.name.toLowerCase(), s]))
       const used = new Set<string>()
       const fromGhl: PipelineStage[] = p.stages.map((g, i) => {
-        const had = byGhl.get(g.id) ?? (byName.get(g.name.toLowerCase())?.ghlStageId ? undefined : byName.get(g.name.toLowerCase()))
+        // Paired by id first; else an unpaired stage of ours with that name, used once only.
+        const named = byName.get(g.name.toLowerCase())
+        const had = byGhl.get(g.id) ?? (named && !named.ghlStageId && !used.has(named.id) ? named : undefined)
+        if (had && used.has(had.id)) return { id: uid('stg'), name: g.name, behavesAs: guessBehavesAs(g.name, i), position: i, hidden: false, ghlStageId: g.id, ghlPipelineId: p.id }
         if (had) used.add(had.id)
         return had
           ? { ...had, name: g.name, ghlStageId: g.id, ghlPipelineId: p.id }
@@ -293,7 +296,8 @@ export function PipelinePanel() {
                       maxLength={100}
                       disabled={!canEdit}
                       placeholder="optional"
-                      onChange={(e) => patchStage(s.id, { ghlStageId: e.target.value.trim() || undefined })}
+                      // Typed by hand: the pipeline it belongs to is no longer known.
+                      onChange={(e) => patchStage(s.id, { ghlStageId: e.target.value.trim() || undefined, ghlPipelineId: undefined })}
                       className={`${input} w-48 font-mono text-xs`}
                     />
                   </td>

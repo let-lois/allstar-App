@@ -271,7 +271,8 @@ How it behaves:
   assignments made from the console, erasures — and changes that alter how a lead reads without
   touching it: a rep switched off or back on (every lead of theirs, so `rep.active` reaches the
   CRM), a rep's email changed or a rep deleted (every lead of theirs), and a plan renamed,
-  repriced or deleted (every lead on it).
+  repriced or deleted (every lead on it), a lead put in a pipeline stage by the office, and a
+  pipeline saved in Settings → Pipeline (every lead whose `stage` now reads differently).
 - **What is not:** anything *you* write through `/leads/upsert`, and anything the inbound
   GoHighLevel webhook writes. Those came from the CRM, so they are never echoed back to you. Bulk
   additions of unworked leads — CSV imports and addresses discovered on the map — and map-territory
@@ -351,7 +352,7 @@ order, in `results`; one bad lead does not stop the others.
 
 **Warnings** never stop the rest of the update. Each is a sentence that starts with a code —
 `rep_not_found:`, `plan_not_found:`, `dnc_protected:`, `link_kept:`, `note_elsewhere:`,
-`value_from_plan:` (and, from the webhook only, `same_person:`) — so match on the text before the
+`value_from_plan:`, `stage_not_found:` (and, from the webhook only, `same_person:`) — so match on the text before the
 first colon. Log them.
 
 ### How a CRM lead is matched to an app lead

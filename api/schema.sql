@@ -831,6 +831,8 @@ CREATE TABLE IF NOT EXISTS pipeline_stages (
   updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS pipeline_stages_by_client ON pipeline_stages(client_id, position);
+-- Deleting a stage finds the leads that point at it through this, not a scan of every lead.
+CREATE INDEX IF NOT EXISTS properties_by_stage ON properties(stage_id) WHERE stage_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS pipeline_stages_ghl
   ON pipeline_stages(client_id, ghl_stage_id) WHERE ghl_stage_id IS NOT NULL;
 -- Which stage a lead lands on when it reaches a status in the app. Overrides

@@ -831,6 +831,8 @@ const MIGRATIONS: Migration[] = [
         sql: 'ALTER TABLE properties ADD COLUMN stage_id TEXT REFERENCES pipeline_stages(id) ON DELETE SET NULL',
         skipIfColumn: { table: 'properties', column: 'stage_id' },
       },
+      // Deleting a stage finds the leads that point at it through this, not a scan of every lead.
+      `CREATE INDEX IF NOT EXISTS properties_by_stage ON properties(stage_id) WHERE stage_id IS NOT NULL`,
     ],
   },
 ]

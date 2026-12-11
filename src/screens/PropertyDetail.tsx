@@ -61,7 +61,8 @@ export function PropertyDetail() {
     The company's pipeline stage. Everyone sees which one a lead is in; the
     office may put a lead in one (managers and admins, as on the server). A
     stage picked here decides the status, so the status select shows what it
-    will become; a status picked by hand lets go of any stage chosen before.
+    will become; a status picked by hand keeps a stage chosen before only
+    while the status still fits it, and the select shows which stage results.
   */
   const pipeline = useAppStore((s) => s.pipeline)
   const setLeadStage = useAppStore((s) => s.setLeadStage)
@@ -379,7 +380,8 @@ export function PropertyDetail() {
                 const status = e.target.value as LeadStatus
                 setEditStatus(status)
                 setStagePicked(false)
-                setEditStage(effectiveStage(pipeline, { status, stageId: undefined })?.id ?? '')
+                // What it will show: a stage chosen before holds while the status fits it.
+                setEditStage(effectiveStage(pipeline, { status, stageId: property.stageId })?.id ?? '')
               }}
               disabled={editBusy || dncLocked}
               className="field h-[52px]"
