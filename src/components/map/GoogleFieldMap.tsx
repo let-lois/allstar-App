@@ -1,6 +1,6 @@
 import { IconLocate } from '../nav/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { MarkerClusterer, SuperClusterAlgorithm } from '@googlemaps/markerclusterer'
+import Supercluster from 'supercluster'
 import type { Property, Route } from '../../types'
 import { bearing } from '../../lib/geo'
 import type { Position } from '../../lib/geo'
@@ -316,7 +316,6 @@ export function GoogleFieldMap({
   const boxRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<google.maps.Map | null>(null)
   const markersRef = useRef(new Map<string, google.maps.marker.AdvancedMarkerElement>())
-  const clustererRef = useRef<MarkerClusterer | null>(null)
   const meRef = useRef<google.maps.marker.AdvancedMarkerElement | null>(null)
   const lineRef = useRef<google.maps.Polyline | null>(null)
   const pathRef = useRef<google.maps.Polyline | null>(null)
@@ -555,6 +554,51 @@ export function GoogleFieldMap({
   }, [satellite])
 
   /* --- markers ------------------------------------------------------------ */
+  /*
+    Only what is on screen, and the clustering done once per lead set.
+
+    This used to make one advanced marker per lead and hand the lot to
+    `@googlemaps/markerclusterer`. Each advanced marker is a DOM element, and
+    the clusterer walks every one of them on every pan and zoom. That held at a
+    few hundred leads. At AllStar's twenty thousand it held the main thread for
+    long enough that Google never painted a tile inside `DRAW_TIMEOUT`, so the
+    screen reported "could not draw on this device", fell back, and every
+    gesture until then crawled.
+
+    Now: one supercluster index per lead set (a few tens of milliseconds for
+    20k), queried for the viewport each time the map settles. Markers exist
+    only for what that query returns, so the DOM holds hundreds at most whatever
+    the size of the account. Same radius, extent and max zoom as before, so the
+    grouping a rep sees is unchanged.
+  */
+  const indexRef = useRef<Supercluster<{ id: string }> | null>(null)
+  const byIdRef = useRef(new Map<string, Property>())
+  const clusterMarkersRef = useRef<google.maps.marker.AdvancedMarkerElement[]>([])
+  /** What each live lead marker is showing, so a redraw only touches what changed. */
+  const pinLookRef = useRef(new Map<string, string>())
+  const drawMarkersRef = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    byIdRef.current = new Map(properties.map((p) => [p.id, p]))
+    if (disableClustering) {
+      indexRef.current = null
+      return
+    }
+    const index = new Supercluster<{ id: string }>({
+      maxZoom: CLUSTER_MAX_ZOOM,
+      radius: CLUSTER_RADIUS_PX,
+      extent: CLUSTER_EXTENT,
+    })
+    index.load(
+      properties.map((p) => ({
+        type: 'Feature' as const,
+        properties: { id: p.id },
+        geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] },
+      })),
+    )
+    indexRef.current = index
+  }, [properties, disableClustering])
+
   useEffect(() => {
     if (!ready || !mapRef.current) return
     let cancelled = false
@@ -564,32 +608,11 @@ export function GoogleFieldMap({
         'marker',
       )) as google.maps.MarkerLibrary
       if (cancelled || !mapRef.current) return
-
       const map = mapRef.current
-      const live = markersRef.current
-      const wanted = new Set(properties.map((p) => p.id))
 
-      // Remove what is no longer shown. Filters change often on this screen, so
-      // this path runs far more than the create path.
-      for (const [id, marker] of live) {
-        if (!wanted.has(id)) {
-          marker.map = null
-          live.delete(id)
-        }
-      }
-
-      for (const p of properties) {
-        const existing = live.get(p.id)
-        // A lead the person has chosen looks like a tapped one. See `markedIds`.
-        const emphasised = p.id === selectedId || !!markedIds?.has(p.id)
-        if (existing) {
-          existing.content = pinElement(STATUS_COLOR[p.status], emphasised)
-          existing.zIndex = emphasised ? 1000 : undefined
-          continue
-        }
+      const leadMarker = (p: Property) => {
         const marker = new AdvancedMarkerElement({
           position: { lat: p.lat, lng: p.lng },
-          content: pinElement(STATUS_COLOR[p.status], emphasised),
           title: p.address1,
           gmpClickable: true,
         })
@@ -627,37 +650,18 @@ export function GoogleFieldMap({
           }
           onSelectRef.current(p.id)
         })
-        live.set(p.id, marker)
+        return marker
       }
 
-      const all = [...live.values()]
-
-      if (disableClustering) {
-        clustererRef.current?.clearMarkers()
-        clustererRef.current = null
-        for (const m of all) m.map = map
-        return
-      }
-
-      // Rebuilt rather than diffed: the clusterer owns marker visibility, so
-      // handing it a changed set is the supported way to update it.
-      clustererRef.current?.clearMarkers()
-      clustererRef.current = new MarkerClusterer({
-        map,
-        markers: all,
-        renderer: {
-          render: ({ count, position: at }) =>
-            new AdvancedMarkerElement({ position: at, content: clusterElement(count), zIndex: 900 }),
-        },
-        // Constructed rather than passed as `algorithmOptions`, which is typed
-        // to `maxZoom` alone — `radius` and `extent` belong to the algorithm.
-        /*
-          Replaces the library's default, which zooms to the cluster's bounds.
-          That is still what happens — the one line below — except while the
-          form is open, when a tap is an answer rather than navigation.
-        */
-        onClusterClick: (ev, cluster, clusterMap) => {
-          const at = ev.latLng?.toJSON()
+      const clusterMarker = (count: number, lat: number, lng: number, clusterId: number) => {
+        const marker = new AdvancedMarkerElement({
+          position: { lat, lng },
+          content: clusterElement(count),
+          zIndex: 900,
+          gmpClickable: true,
+        })
+        marker.addListener('gmp-click', (ev: { latLng?: google.maps.LatLng | null }) => {
+          const at = ev?.latLng?.toJSON() ?? { lat, lng }
           /*
             A cluster is a marker as far as the gesture is concerned — it is a
             thing sitting on top of the map that a thumb can land on — so it
@@ -671,28 +675,125 @@ export function GoogleFieldMap({
             pickExclusive: !!pickRefProp.current?.exclusive,
             hitMarker: true,
           })
-          if (at && intent === 'draw') {
+          if (intent === 'draw') {
             drawRefProp.current?.onAddPoint(at)
             return
           }
-          if (at && intent === 'pick') {
+          if (intent === 'pick') {
             pickRefProp.current?.onPick(at)
             return
           }
-          if (cluster.bounds) clusterMap.fitBounds(cluster.bounds)
-        },
-        algorithm: new SuperClusterAlgorithm({
-          maxZoom: CLUSTER_MAX_ZOOM,
-          radius: CLUSTER_RADIUS_PX,
-          extent: CLUSTER_EXTENT,
-        }),
-      })
+          // Zoom in far enough for the bubble to come apart, centred on it.
+          const zoom = indexRef.current?.getClusterExpansionZoom(clusterId)
+          map.panTo({ lat, lng })
+          if (zoom != null) map.setZoom(Math.min(zoom, GOOGLE_MAX_ZOOM))
+        })
+        return marker
+      }
+
+      const draw = () => {
+        const bounds = map.getBounds()
+        const z = map.getZoom()
+        if (!bounds || z == null) return
+        const ne = bounds.getNorthEast()
+        const sw = bounds.getSouthWest()
+        // Half a screen of slack each way, so a short pan does not land on blank.
+        const padLat = (ne.lat() - sw.lat()) / 2
+        let west = sw.lng()
+        let east = ne.lng()
+        const spanLng = (east - west + 360) % 360 || 360
+        const padLng = spanLng >= 180 ? 180 : spanLng / 2
+        west -= padLng
+        east += padLng
+        if (east - west >= 360 || spanLng >= 180) {
+          west = -180
+          east = 180
+        } else {
+          if (west < -180) west += 360
+          if (east > 180) east -= 360
+        }
+        const south = Math.max(-85, sw.lat() - padLat)
+        const north = Math.min(85, ne.lat() + padLat)
+
+        const byId = byIdRef.current
+        const leadIds: string[] = []
+        const clusters: { count: number; lat: number; lng: number; id: number }[] = []
+        const index = indexRef.current
+        if (index) {
+          for (const f of index.getClusters([west, south, east, north], Math.round(z))) {
+            const [lng, lat] = f.geometry.coordinates
+            const c = f.properties as { cluster?: boolean; cluster_id?: number; point_count?: number; id?: string }
+            if (c.cluster) clusters.push({ count: c.point_count ?? 0, lat, lng, id: c.cluster_id ?? 0 })
+            else if (c.id) leadIds.push(c.id)
+          }
+        } else {
+          const inLng = (lng: number) => (west <= east ? lng >= west && lng <= east : lng >= west || lng <= east)
+          for (const p of byId.values()) {
+            if (p.lat >= south && p.lat <= north && inLng(p.lng)) leadIds.push(p.id)
+          }
+        }
+        // A chosen lead stays visible as itself, even where it would be in a bubble.
+        const wanted = new Set(leadIds)
+        const keep = (id: string | null | undefined) => {
+          if (id && byId.has(id)) wanted.add(id)
+        }
+        keep(selectedId)
+        markedIds?.forEach((id) => keep(id))
+
+        const live = markersRef.current
+        const looks = pinLookRef.current
+        for (const [id, marker] of live) {
+          if (!wanted.has(id)) {
+            marker.map = null
+            live.delete(id)
+            looks.delete(id)
+          }
+        }
+        for (const id of wanted) {
+          const p = byId.get(id)
+          if (!p) continue
+          // A lead the person has chosen looks like a tapped one. See `markedIds`.
+          const emphasised = id === selectedId || !!markedIds?.has(id)
+          const look = `${STATUS_COLOR[p.status]}|${emphasised ? 1 : 0}|${p.lat},${p.lng}`
+          let marker = live.get(id)
+          if (!marker) {
+            marker = leadMarker(p)
+            live.set(id, marker)
+          }
+          if (looks.get(id) !== look) {
+            marker.position = { lat: p.lat, lng: p.lng }
+            marker.content = pinElement(STATUS_COLOR[p.status], emphasised)
+            marker.zIndex = emphasised ? 1000 : undefined
+            looks.set(id, look)
+          }
+          if (marker.map !== map) marker.map = map
+        }
+
+        // Bubbles are few and their counts change with every zoom: replace them.
+        for (const m of clusterMarkersRef.current) m.map = null
+        clusterMarkersRef.current = clusters.map((c) => {
+          const m = clusterMarker(c.count, c.lat, c.lng, c.id)
+          m.map = map
+          return m
+        })
+      }
+
+      drawMarkersRef.current = draw
+      draw()
     })()
 
     return () => {
       cancelled = true
     }
   }, [ready, properties, selectedId, markedIds, disableClustering])
+
+  // Redraw whenever the map comes to rest. Attached once; reads the latest
+  // drawing function through the ref.
+  useEffect(() => {
+    if (!ready || !mapRef.current) return
+    const l = mapRef.current.addListener('idle', () => drawMarkersRef.current())
+    return () => l.remove()
+  }, [ready])
 
   /* --- the pin under the rep's finger ------------------------------------- */
   //
