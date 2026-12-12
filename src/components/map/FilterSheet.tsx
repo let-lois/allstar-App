@@ -155,7 +155,7 @@ export function FilterSheet({
           }
         >
           {/*
-            The two rules first, then the nine statuses, with a hairline
+            The two rules first, then the statuses, with a hairline
             between. They are different kinds of answer: `Open` and `Everything`
             describe a rule that keeps holding as the app changes, and the nine
             below are a list. Mixing them into one undifferentiated row is what
@@ -167,7 +167,7 @@ export function FilterSheet({
               selected={filter.status.kind === 'open'}
               onClick={() => onChange({ ...filter, status: { kind: 'open' } })}
             >
-              Open + sold
+              Open, sold + fiber
             </Chip>
             <Chip
               size="sm"

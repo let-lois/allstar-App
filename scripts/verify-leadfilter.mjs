@@ -230,6 +230,8 @@ const shows = (property, over = {}, opts = {}) =>
   ok(shows(lead({ status: 'follow_up' })), 'and one waiting on a follow-up')
   // Reported from the field: marking a house Sold made its dot vanish.
   ok(shows(lead({ status: 'won' })), 'and a sold house keeps its dot')
+  // Reported from the field the same way: marking a house Already Fiber made it vanish.
+  ok(shows(lead({ status: 'already_fiber' })), 'and an Already Fiber house keeps its pink dot')
   const closed = ['lost', 'dnc'].filter((s) => shows(lead({ status: s })))
   ok(closed.length === 0, 'but nothing lost or Do Not Contact', closed.length ? closed.join(', ') : 'neither lost nor dnc')
 }
@@ -312,6 +314,10 @@ const shows = (property, over = {}, opts = {}) =>
   ok(
     !shows(lead({ status: 'won', lastOutcome: 'no_answer' }), { noAnswerOnly: true }),
     'but one that was missed and later sold is not unfinished business',
+  )
+  ok(
+    !shows(lead({ status: 'already_fiber', lastOutcome: 'no_answer' }), { noAnswerOnly: true }),
+    'nor one that was missed and later found to have fiber',
   )
 }
 
