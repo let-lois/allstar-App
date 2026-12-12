@@ -194,6 +194,11 @@ export const UNFILTERED_MAP: MapFilter = {
  * colour: reported from the field, a dot that vanished the moment a sale was
  * recorded read as the lead being lost, and on a street a sold house is
  * exactly what the rep wants to point at next door.
+ *
+ * Already Fiber stays for the same reason, in pink: it is closed (no route or
+ * list will send a rep there), but a street with a blank where that house
+ * should be reads as a house nobody has tried, which is the knock it exists to
+ * prevent.
  */
 export const DEFAULT_MAP_FILTER: MapFilter = {
   scope: 'all',
@@ -277,8 +282,12 @@ export function matchesMapFilter(
 
   if (filter.status.kind === 'any') return true
   if (filter.status.kind === 'some') return filter.status.set.includes(property.status)
-  // `open`: the work still to do, and the houses sold — see DEFAULT_MAP_FILTER.
-  // Not on the nobody-home list: a sold door handed back as a missed knock is
-  // how a rep ends up knocking on a customer's door.
-  return isOpenStatus(property.status) || (property.status === 'won' && !filter.noAnswerOnly)
+  // `open`: the work still to do, plus the houses sold and the houses that
+  // already have fiber — see DEFAULT_MAP_FILTER. Neither is on the nobody-home
+  // list: a sold or fibered door handed back as a missed knock is how a rep
+  // ends up knocking on it again.
+  return (
+    isOpenStatus(property.status) ||
+    ((property.status === 'won' || property.status === 'already_fiber') && !filter.noAnswerOnly)
+  )
 }
